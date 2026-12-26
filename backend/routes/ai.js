@@ -1,14 +1,15 @@
 const express = require("express");
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 const { loadCandles } = require("../lib/scannerService");
-const { analyzeWithClaude, enabled, MODEL } = require("../lib/aiAnalyst");
+const { analyzeWithClaude, enabled } = require("../lib/aiAnalyst");
+const llm = require("../lib/llm");
 
 const router = express.Router();
 const wrap = (fn) => (req, res) => fn(req, res).catch((e) => res.status(400).json({ error: e.message || String(e) }));
 
 router.get("/status", wrap(async (req, res) => {
   const { data: cfg } = await supabaseAdmin.from("scanner_config").select("pairs, telegram_enabled").eq("user_id", req.user.id).maybeSingle();
-  res.json({ configured: enabled(), model: MODEL, mode: process.env.AI_ANALYST_MODE || "candidate", pairs: cfg?.pairs || [], maxPerDay: Number(process.env.AI_MAX_CALLS_PER_DAY) || 40 });
+  res.json({ configured: enabled(), provider: llm.info().label, model: llm.info().model, mode: process.env.AI_ANALYST_MODE || "candidate", pairs: cfg?.pairs || [], maxPerDay: Number(process.env.AI_MAX_CALLS_PER_DAY) || 40 });
 }));
 
 // POST /api/ai/analyze  { pair }  — analyse the chart right now

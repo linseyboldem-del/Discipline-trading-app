@@ -41,14 +41,14 @@ export default function AiAnalyst() {
       <div>
         <h2 className="text-xl font-semibold flex items-center gap-2"><Bot className="text-gold" size={22} /> AI Analyst</h2>
         <p className="text-sm text-muted">
-          Claude reads your closed D1 / H4 / M15 candles, key liquidity levels and what the rule engine sees, then proposes one plan.
+          The AI reads your closed D1 / H4 / M15 candles, key liquidity levels and what the rule engine sees, then proposes one plan.
           Every number is re-checked against hard risk rules (stop side, ATR size, 2R minimum) before it can alert you. It is an opinion, not an order.
         </p>
       </div>
 
       {status && !status.configured && (
         <div className="card border border-warn text-warn text-sm">
-          ANTHROPIC_API_KEY is not set on your Render backend. Add it under Render → Environment, redeploy, then come back.
+          No AI key is set on your Render backend. Add a free GEMINI_API_KEY (aistudio.google.com) or GROQ_API_KEY (console.groq.com) under Render → Environment, then come back.
         </div>
       )}
 
@@ -60,9 +60,9 @@ export default function AiAnalyst() {
           </select>
         </div>
         <button onClick={run} disabled={busy || !status?.configured || !pair} className="btn-primary flex items-center gap-2">
-          <Sparkles size={16} className={busy ? "animate-pulse" : ""} /> {busy ? "Claude is reading the chart…" : "Analyse now"}
+          <Sparkles size={16} className={busy ? "animate-pulse" : ""} /> {busy ? "The AI is reading the chart…" : "Analyse now"}
         </button>
-        {status && <p className="text-xs text-muted">Automatic mode: <b>{status.mode}</b> · model {status.model} · max {status.maxPerDay}/day</p>}
+        {status && <p className="text-xs text-muted">Automatic mode: <b>{status.mode}</b> · {status.provider} · {status.model} · max {status.maxPerDay}/day</p>}
       </div>
 
       {error && <p className="text-bad text-sm">{error}</p>}
@@ -114,7 +114,7 @@ export default function AiAnalyst() {
                   {j.invalidation && <p><span className="text-muted">Invalidation:</span> {j.invalidation}</p>}
                   {j.wait_for && <p><span className="text-muted">Wait for:</span> {j.wait_for}</p>}
                   {j.key_levels?.length > 0 && <p><span className="text-muted">Key levels:</span> {j.key_levels.join(" · ")}</p>}
-                  <p><span className="text-muted">Rule engine:</span> {j.engine?.skipped ? `no setup (${j.engine.reason})` : j.engine ? `${j.engine.direction} grade ${j.engine.grade}, entry ${num(j.engine.entry)}` : "—"}{j.agrees_with_rule_engine != null ? ` · Claude ${j.agrees_with_rule_engine ? "agrees" : "disagrees"}` : ""}</p>
+                  <p><span className="text-muted">Rule engine:</span> {j.engine?.skipped ? `no setup (${j.engine.reason})` : j.engine ? `${j.engine.direction} grade ${j.engine.grade}, entry ${num(j.engine.entry)}` : "—"}{j.agrees_with_rule_engine != null ? ` · AI ${j.agrees_with_rule_engine ? "agrees" : "disagrees"}` : ""}</p>
                   <p className="text-xs text-muted">ATR {num(j.atr)} · price at analysis {num(j.lastClose)} · {a.model} · {a.input_tokens ?? "?"} in / {a.output_tokens ?? "?"} out tokens</p>
                 </div>
               )}

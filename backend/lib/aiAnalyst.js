@@ -1,19 +1,17 @@
 // AI chart analyst. The server sends Claude a compact, structured picture of the chart (closed candles on D1/H4/M15,
 // ATR, EMA50, key liquidity levels, and what the rule engine sees) and asks for ONE trade plan as strict JSON.
 // The reply is never trusted: every number is re-checked against hard rules, and failures are stored as "rejected".
-const Anthropic = require("@anthropic-ai/sdk");
+const llm = require("./llm");
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 const { atrSeries, pivots, biasOf, analyze } = require("./detection/engine");
 const { getSessionFromServerTime } = require("./detection/killzone");
 const { sendTelegramMessage } = require("./telegram");
 
-const MODEL = process.env.AI_ANALYST_MODEL || "claude-sonnet-4-6";
 const MAX_PER_DAY = Number(process.env.AI_MAX_CALLS_PER_DAY) || 40;
 const r5 = (x) => (x == null ? null : Number(Number(x).toPrecision(7)));
 const tms = (t) => (typeof t === "number" ? (t < 1e12 ? t * 1000 : t) : Date.parse(t));
 const iso = (t) => new Date(tms(t)).toISOString().slice(0, 16).replace("T", " ");
-const client = () => (process.env.ANTHROPIC_API_KEY ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }) : null);
-const enabled = () => !!process.env.ANTHROPIC_API_KEY;
+const enabled = () => llm.available();
 
 function ema(vals, n) { if (vals.length < n) return null; const k = 2 / (n + 1); let e = vals.slice(0, n).reduce((a, b) => a + b, 0) / n; for (let i = n; i < vals.length; i++) e = vals[i] * k + e * (1 - k); return e; }
 const rows = (c, n) => c.slice(-n).map((x) => `${iso(x.time)} ${r5(x.open)} ${r5(x.high)} ${r5(x.low)} ${r5(x.close)}`).join("\n");
@@ -79,7 +77,7 @@ function validate(j, ctx) {
   return null;
 }
 function parseJson(text) {
-  const m = String(text).match(/\{[\s\S]*\}/); if (!m) throw new Error("Claude did not return JSON");
+  const m = String(text).match(/\{[\s\S]*\}/); if (!m) throw new Error("The AI did not return valid JSON");
   return JSON.parse(m[0]);
 }
 
@@ -90,7 +88,7 @@ async function callsToday(userId) {
 }
 
 async function analyzeWithClaude(userId, pair, candlesByTf, { trigger = "manual", config = null, force = false } = {}) {
-  const ai = client(); if (!ai) throw new Error("ANTHROPIC_API_KEY is not set on the server (Render → Environment).");
+  if (!enabled()) throw new Error("No AI key is set on the server. Add GEMINI_API_KEY or GROQ_API_KEY (both free) in Render → Environment.");
   const ctx = buildContext(pair, candlesByTf), candleIso = new Date(tms(ctx.last.time)).toISOString();
   if (!force) {
     const { data: dup } = await supabaseAdmin.from("ai_analyses").select("id").eq("user_id", userId).eq("pair", pair).eq("candle_time", candleIso).neq("status", "error").limit(1);
@@ -98,12 +96,12 @@ async function analyzeWithClaude(userId, pair, candlesByTf, { trigger = "manual"
   }
   if ((await callsToday(userId)) >= MAX_PER_DAY) return { skipped: true, reason: `daily AI limit reached (${MAX_PER_DAY} analyses / 24h)` };
 
-  const row = { user_id: userId, pair, candle_time: candleIso, trigger, model: MODEL };
+  const row = { user_id: userId, pair, candle_time: candleIso, trigger, model: llm.info().model };
   let j, usage = {};
   try {
-    const msg = await ai.messages.create({ model: MODEL, max_tokens: 1200, system: SYSTEM, messages: [{ role: "user", content: ctx.text }] });
-    usage = msg.usage || {};
-    j = parseJson(msg.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
+    const out = await llm.complete({ system: SYSTEM, user: ctx.text, maxTokens: 1200 });
+    usage = { input_tokens: out.usage?.input, output_tokens: out.usage?.output };
+    j = parseJson(out.text);
   } catch (e) {
     await supabaseAdmin.from("ai_analyses").insert({ ...row, verdict: "none", status: "error", reject_reason: String(e.message || e).slice(0, 300) });
     throw e;
@@ -136,4 +134,4 @@ function formatAiMessage(a) {
     `Invalidation: ${esc(j.invalidation)}`, "_AI opinion checked against hard risk rules. It is advice, not a guarantee — run your checklist._"].join("\n");
 }
 
-module.exports = { analyzeWithClaude, enabled, MODEL, validate, buildContext, parseJson, formatAiMessage };
+module.exports = { analyzeWithClaude, enabled, MODEL: null, validate, buildContext, parseJson, formatAiMessage };
