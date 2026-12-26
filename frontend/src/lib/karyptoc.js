@@ -1,0 +1,521 @@
+// Ports of John's three Pine Script indicators (Karyptoc) to the chart's drawing format.
+//   bars: [{time (unix s, MT5 server clock), open, high, low, close, volume?}]
+// All logic runs bar-by-bar on closed candles, the way the Pine scripts do (no repainting).
+// Higher-timeframe data is built by grouping the candles already on the chart, so a level
+// or trend from a timeframe can only be as deep as the history that is loaded.
+const DAY = 86400, WEEK = 7 * DAY;
+const EMPTY = () => ({ lines: [], levels: [], zones: [], markers: [], segments: [] });
+
+// ───────────────────────────── helpers ─────────────────────────────
+const num = (v) => v != null && Number.isFinite(v);
+function chartSecs(bars) {
+  const d = [];
+  for (let i = Math.max(1, bars.length - 60); i < bars.length; i++) { const x = bars[i].time - bars[i - 1].time; if (x > 0) d.push(x); }
+  d.sort((a, b) => a - b);
+  return d.length ? d[Math.floor(d.length / 2)] : 3600;
+}
+function emaArr(vals, n) {
+  const k = 2 / (n + 1), out = new Array(vals.length).fill(null); let prev = null;
+  vals.forEach((v, i) => { prev = prev == null ? v : v * k + prev * (1 - k); out[i] = i >= n - 1 ? prev : null; });
+  return out;
+}
+const closes = (bars) => bars.map((b) => b.close);
+function atrArr(bars, n = 14) {
+  const out = new Array(bars.length).fill(null); let r = null;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i], tr = i === 0 ? b.high - b.low : Math.max(b.high - b.low, Math.abs(b.high - bars[i - 1].close), Math.abs(b.low - bars[i - 1].close));
+    if (i < n) { r = (r || 0) + tr / n; if (i === n - 1) out[i] = r; } else { r = (r * (n - 1) + tr) / n; out[i] = r; }
+  }
+  return out;
+}
+// pivot confirmed at bar i (centre at i-len) – same as ta.pivothigh/low(src, len, len)
+function pivots(arr, len, isHigh) {
+  const out = new Array(arr.length).fill(null);
+  for (let i = 2 * len; i < arr.length; i++) {
+    const c = i - len, v = arr[c]; let ok = true;
+    for (let j = c - len; j < c && ok; j++) if (isHigh ? arr[j] >= v : arr[j] <= v) ok = false;
+    for (let j = c + 1; j <= c + len && ok; j++) if (isHigh ? arr[j] > v : arr[j] < v) ok = false;
+    if (ok) out[i] = v;
+  }
+  return out;
+}
+const bucketKey = (t, secs) => (secs === WEEK ? Math.floor((t - 4 * DAY) / WEEK) * WEEK + 4 * DAY : Math.floor(t / secs) * secs);
+// group the chart's candles into higher-timeframe candles; idx[i] = bucket index of bar i
+function aggregate(bars, secs) {
+  const buckets = [], idx = new Array(bars.length);
+  bars.forEach((b, i) => {
+    const k = bucketKey(b.time, secs), last = buckets[buckets.length - 1];
+    if (last && last.t === k) { last.h = Math.max(last.h, b.high); last.l = Math.min(last.l, b.low); last.c = b.close; last.end = i; }
+    else buckets.push({ t: k, o: b.open, h: b.high, l: b.low, c: b.close, start: i, end: i });
+    idx[i] = buckets.length - 1;
+  });
+  return { buckets, idx };
+}
+function htfBias(bars, secs, len = 50) {            // previous completed candle: close vs EMA
+  const a = aggregate(bars, secs), e = emaArr(a.buckets.map((b) => b.c), len);
+  return (i) => { const k = a.idx[i] - 1; return k >= 0 && num(e[k]) ? (a.buckets[k].c > e[k] ? 1 : a.buckets[k].c < e[k] ? -1 : 0) : 0; };
+}
+const nyHour = (t) => ((((t - 7 * 3600) % DAY) + DAY) % DAY) / 3600;       // server clock = New York + 7 h
+function dayHL(bars) {
+  const m = new Map(); bars.forEach((b) => { const d = Math.floor(b.time / DAY) * DAY, r = m.get(d); if (r) { r.h = Math.max(r.h, b.high); r.l = Math.min(r.l, b.low); } else m.set(d, { h: b.high, l: b.low }); });
+  return m;
+}
+function prevDayAt(bars) {                           // per bar: previous trading day's high/low
+  const m = dayHL(bars), days = [...m.keys()].sort((a, b) => a - b), pos = new Map(days.map((d, i) => [d, i]));
+  return (i) => { const d = Math.floor(bars[i].time / DAY) * DAY, p = pos.get(d); return p > 0 ? m.get(days[p - 1]) : null; };
+}
+function vwapArr(bars, keyFn) {
+  const out = []; let cum = 0, vol = 0, k = null;
+  bars.forEach((b) => { const kk = keyFn(b.time); if (kk !== k) { k = kk; cum = 0; vol = 0; } const v = b.volume > 0 ? b.volume : 1; cum += ((b.high + b.low + b.close) / 3) * v; vol += v; out.push(cum / vol); });
+  return out;
+}
+const monthKey = (t) => { const d = new Date(t * 1000); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+const lineOf = (key, color, width, data, style) => ({ key, color, width, style, data: data.filter((d) => num(d.value)) });
+const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(2) : v.toFixed(5).replace(/0+$/, "").replace(/\.$/, ""));
+const GREEN = "#26a69a", RED = "#ef5350", BLUE = "#2962ff";
+
+// ═════════════════════════════════════════════════════════════════════
+// 1. K-PRECISION — liquidity sweep → EMA 9/21 shift
+// ═════════════════════════════════════════════════════════════════════
+export function kPrecision(bars, p) {
+  const out = EMPTY(), n = bars.length, tf = chartSecs(bars), intraday = tf < DAY;
+  const atr = atrArr(bars), c = closes(bars), eF = emaArr(c, p.fast), eS = emaArr(c, p.slow), e200 = emaArr(c, 200);
+  const htfSec = tf <= 300 ? 3600 : tf <= 1800 ? 14400 : tf <= 14400 ? DAY : WEEK, bias = htfBias(bars, htfSec);
+  const htfName = htfSec === 3600 ? "1H" : htfSec === 14400 ? "4H" : htfSec === DAY ? "Daily" : "Weekly";
+  const vw = vwapArr(bars, tf <= 1800 ? (t) => Math.floor(t / DAY) : tf <= 14400 ? (t) => bucketKey(t, WEEK) : monthKey);
+  const pd = prevDayAt(bars), piv = p.swing, pl = pivots(bars.map((b) => b.low), piv, false), ph = pivots(bars.map((b) => b.high), piv, true);
+  const lo10 = (i) => Math.min(...bars.slice(Math.max(0, i - 9), i + 1).map((b) => b.low)), hi10 = (i) => Math.max(...bars.slice(Math.max(0, i - 9), i + 1).map((b) => b.high));
+  const minGrade = p.minGrade, gradeOK = (s) => minGrade <= 0 || (minGrade === 1 && s >= 70) || (minGrade >= 2 && s >= 90), gradeOf = (s) => (s >= 90 ? "A+" : s >= 70 ? "A" : "B");
+
+  let ssl = [], bsl = [], pdlTaken = false, pdhTaken = false, curDay = null;
+  let bPend = null, sPend = null, bSw = null, sSw = null, lastSig = -1e9;
+  const open = [], done = [];
+
+  const t = (i) => bars[i].time;
+  for (let i = 1; i < n; i++) {
+    const b = bars[i], A = atr[i] ?? (b.high - b.low);
+    const day = Math.floor(b.time / DAY); if (day !== curDay) { curDay = day; pdlTaken = false; pdhTaken = false; }
+    // 1. manage open trades
+    for (let k = open.length - 1; k >= 0; k--) {
+      const tr = open[k]; if (i <= tr.start) continue;
+      let fin = false, exitPx = null, res = "";
+      const hitStop = tr.dir === 1 ? b.low <= tr.stop : b.high >= tr.stop;
+      if (hitStop) { fin = true; exitPx = tr.stop; res = tr.stage === 0 ? "SL" : `TP${tr.stage} → stopped`; }
+      else {
+        const hit = (px) => (tr.dir === 1 ? b.high >= px : b.low <= px);
+        const reach = tr.goal === 3 && hit(tr.tp3) ? 3 : hit(tr.tp2) ? 2 : hit(tr.tp1) ? 1 : 0;
+        if (reach > tr.stage) {
+          tr.stage = reach;
+          if (p.be === 0) tr.stop = tr.stage >= 2 ? tr.tp1 : tr.entry; else if (p.be === 1 && tr.stage >= 2) tr.stop = tr.entry;
+        }
+        if (tr.stage >= tr.goal) { fin = true; exitPx = tr.goal === 3 ? tr.tp3 : tr.tp2; res = `TP${tr.goal} full target`; }
+        else if (i - tr.start >= p.maxBars) { fin = true; exitPx = b.close; res = "Time exit"; }
+      }
+      if (fin) {
+        const part = 1 / tr.goal, tps = [tr.tp1, tr.tp2, tr.tp3]; let rr = 0;
+        for (let q = 1; q <= tr.goal; q++) if (tr.stage >= q) rr += (part * Math.abs(tps[q - 1] - tr.entry)) / tr.risk;
+        rr += (1 - tr.stage * part) * (((exitPx - tr.entry) * tr.dir) / tr.risk);
+        tr.endI = i; tr.rr = rr; tr.res = res; done.push(tr); open.splice(k, 1);
+        out.markers.push({ time: t(i), position: tr.dir === 1 ? "aboveBar" : "belowBar", shape: "circle", color: rr >= 0 ? GREEN : RED, text: `${rr >= 0 ? "✓" : "✗"} ${rr >= 0 ? "+" : ""}${rr.toFixed(1)}R` });
+      }
+    }
+    // 2. liquidity levels
+    if (pl[i] != null) { ssl.push({ lv: pl[i], bar: i - piv }); if (ssl.length > 8) ssl.shift(); }
+    if (ph[i] != null) { bsl.push({ lv: ph[i], bar: i - piv }); if (bsl.length > 8) bsl.shift(); }
+    let takenL = null, takenH = null;
+    for (let q = ssl.length - 1; q >= 0; q--) if (b.low < ssl[q].lv) { if (!takenL || ssl[q].lv > takenL.lv) takenL = { lv: ssl[q].lv, from: ssl[q].bar, src: "swing low" }; ssl.splice(q, 1); }
+    const P = p.usePD && intraday ? pd(i) : null;
+    if (P && !pdlTaken && b.low < P.l) { pdlTaken = true; if (!takenL || P.l > takenL.lv) takenL = { lv: P.l, from: null, src: "previous-day low" }; }
+    for (let q = bsl.length - 1; q >= 0; q--) if (b.high > bsl[q].lv) { if (!takenH || bsl[q].lv < takenH.lv) takenH = { lv: bsl[q].lv, from: bsl[q].bar, src: "swing high" }; bsl.splice(q, 1); }
+    if (P && !pdhTaken && b.high > P.h) { pdhTaken = true; if (!takenH || P.h < takenH.lv) takenH = { lv: P.h, from: null, src: "previous-day high" }; }
+    // 3. sweep confirmation (take the level, then CLOSE back within N candles)
+    if (takenL && !bPend) bPend = { lv: takenL.lv, bar: i, ext: b.low, from: takenL.from, src: takenL.src };
+    let bNow = false, sNow = false;
+    if (bPend) {
+      bPend.ext = Math.min(bPend.ext, b.low);
+      if (b.close > bPend.lv) {
+        bNow = true; bSw = { bar: i, ext: bPend.ext, src: bPend.src };
+        out.segments.push({ t1: t(bPend.from ?? Math.max(0, bPend.bar - 5)), t2: t(i), price: bPend.lv, color: GREEN, style: 3, text: "", sw: 1 });
+        out.markers.push({ time: t(i), position: "belowBar", shape: "arrowUp", color: GREEN, sw: 1, text: bPend.src === "previous-day low" ? "✕ PDL" : "✕ SSL" });
+        bPend = null;
+      } else if (i - bPend.bar >= p.reclaim - 1) bPend = null;
+    }
+    if (bSw && !bNow && b.close < bSw.ext) bSw = null;
+    if (takenH && !sPend) sPend = { lv: takenH.lv, bar: i, ext: b.high, from: takenH.from, src: takenH.src };
+    if (sPend) {
+      sPend.ext = Math.max(sPend.ext, b.high);
+      if (b.close < sPend.lv) {
+        sNow = true; sSw = { bar: i, ext: sPend.ext, src: sPend.src };
+        out.segments.push({ t1: t(sPend.from ?? Math.max(0, sPend.bar - 5)), t2: t(i), price: sPend.lv, color: RED, style: 3, text: "", sw: 1 });
+        out.markers.push({ time: t(i), position: "aboveBar", shape: "arrowDown", color: RED, sw: 1, text: sPend.src === "previous-day high" ? "✕ PDH" : "✕ BSL" });
+        sPend = null;
+      } else if (i - sPend.bar >= p.reclaim - 1) sPend = null;
+    }
+    if (sSw && !sNow && b.close > sSw.ext) sSw = null;
+    // 4. signals
+    if (eF[i] == null || eS[i] == null || eF[i - 1] == null || eS[i - 1] == null) continue;
+    const crossUp = eF[i - 1] <= eS[i - 1] && eF[i] > eS[i], crossDn = eF[i - 1] >= eS[i - 1] && eF[i] < eS[i];
+    const cd = i - lastSig >= p.cool, inLon = nyHour(b.time) >= 2 && nyHour(b.time) < 5, inNy = nyHour(b.time) >= 7 && nyHour(b.time) < 11, inSess = inLon || inNy;
+    const bRecent = bSw && i - bSw.bar <= p.win, sRecent = sSw && i - sSw.bar <= p.win;
+    const longRev = crossUp && bRecent, longCont = p.cont && bNow && eF[i] > eS[i] && b.close > eF[i];
+    const shortRev = crossDn && sRecent, shortCont = p.cont && sNow && eF[i] < eS[i] && b.close < eF[i];
+    const longRaw = p.needSweep ? longRev || longCont : crossUp, shortRaw = p.needSweep ? shortRev || shortCont : crossDn;
+    for (const dir of [1, -1]) {
+      if (!(dir === 1 ? longRaw : shortRaw)) continue;
+      const sw = dir === 1 ? bSw : sSw, rec = dir === 1 ? bRecent : sRecent, aligned = bias(i) === dir;
+      let sl = dir === 1 ? (rec ? sw.ext : lo10(i)) - A * p.slBuf : (rec ? sw.ext : hi10(i)) + A * p.slBuf;
+      if (dir === 1 ? b.close - sl < A * p.minRisk : sl - b.close < A * p.minRisk) sl = b.close - dir * A * p.minRisk;
+      const rsk = Math.abs(b.close - sl);
+      const pdSwept = rec && sw.src === (dir === 1 ? "previous-day low" : "previous-day high");
+      const vwPts = (dir === 1 ? b.close > vw[i] : b.close < vw[i]) ? 10 : 0, score = 50 + (aligned ? 20 : 0) + vwPts + (num(e200[i]) && (dir === 1 ? b.close > e200[i] : b.close < e200[i]) ? 10 : 0) + (inSess ? 10 : 0) + (pdSwept ? 10 : 0);
+      const counterOK = aligned || p.counter !== 0;
+      if (!(cd && gradeOK(score) && counterOK && (!p.sessOnly || inSess) && rsk <= A * p.maxRisk)) continue;
+      lastSig = i;
+      const g = gradeOf(score), goal = aligned || p.counter === 2 ? 3 : 2, e = b.close;
+      const tp1 = e + dir * rsk * p.tp1, tp2 = e + dir * rsk * p.tp2, tp3 = goal === 3 ? e + dir * rsk * p.tp3 : tp2;
+      out.markers.push({ time: t(i), position: dir === 1 ? "belowBar" : "aboveBar", shape: dir === 1 ? "arrowUp" : "arrowDown", color: aligned ? (dir === 1 ? GREEN : RED) : BLUE, text: `${dir === 1 ? "BUY" : "SELL"} ${g}` });
+      if (open.length < p.maxOpen) open.push({ dir, start: i, entry: e, stop: sl, tp1, tp2, tp3, risk: rsk, stage: 0, goal, aligned, grade: g, endI: null });
+    }
+  }
+  // sweep marks: only the recent ones, so the chart stays readable
+  { const from = bars[Math.max(0, n - p.sweepBars)].time; out.segments = out.segments.filter((x) => !x.sw || x.t2 >= from); out.markers = out.markers.filter((x) => !x.sw || x.time >= from); }
+  // position boxes (last N trades)
+  const all = [...done, ...open].sort((a, b) => a.start - b.start).slice(-p.keep);
+  for (const tr of all) {
+    const pc = tr.goal === 3 ? "#089981" : BLUE, tgt = tr.goal === 3 ? tr.tp3 : tr.tp2, t1 = bars[tr.start].time, t2 = tr.endI != null ? bars[tr.endI].time : null, r = tr.risk;
+    out.zones.push({ t1, t2, top: Math.max(tr.entry, tgt), bottom: Math.min(tr.entry, tgt), color: pc, label: `${tr.dir === 1 ? "LONG" : "SHORT"} ${tr.grade}${tr.aligned ? "" : " · counter"}` });
+    out.zones.push({ t1, t2, top: Math.max(tr.entry, tr.stop), bottom: Math.min(tr.entry, tr.stop), color: RED, label: "" });
+    out.segments.push({ t1, t2, price: tr.entry, color: "#9aa3b2", width: 2, text: `Entry ${fmt(tr.entry)}` });
+    out.segments.push({ t1, t2, price: tr.tp1, color: pc, style: 2, text: `TP1 ${fmt(tr.tp1)}` });
+    if (tr.goal === 3) out.segments.push({ t1, t2, price: tr.tp2, color: pc, style: 2, text: `TP2 ${fmt(tr.tp2)}` });
+    out.segments.push({ t1, t2, price: tgt, color: pc, text: `TP${tr.goal} ${fmt(tgt)} (${(Math.abs(tgt - tr.entry) / r).toFixed(1)}R)` });
+    out.segments.push({ t1, t2, price: tr.stop, color: RED, text: `SL ${fmt(tr.stop)}` });
+  }
+  // lines
+  const mk = (arr) => arr.map((v, i) => ({ time: bars[i].time, value: v }));
+  out.lines.push(lineOf("ef", "#f5b842", 1, mk(eF)), lineOf("es", "#38bdf8", 1, mk(eS)));
+  if (p.e200) out.lines.push(lineOf("e200", "#a78bfa", 2, mk(e200)));
+  if (p.showVwap) out.lines.push(lineOf("vw", "#2dd4bf", 1, mk(vw), 2));
+  if (p.showPD && n > 1 && intraday) { const P = pd(n - 1); if (P) out.levels.push({ price: P.h, color: "#fb7185", title: "PDH", style: 2 }, { price: P.l, color: "#fb7185", title: "PDL", style: 2 }); }
+  out.note = `K-Precision · trend filter ${htfName} (built from loaded candles)`;
+  return out;
+}
+
+// ═════════════════════════════════════════════════════════════════════
+// 2. MALAYSIAN SnR LITE — line-chart pivot closes, MISS / fresh-touch rules, breakout + retest
+// ═════════════════════════════════════════════════════════════════════
+const TFS = [
+  { n: "W", secs: WEEK, col: "#7C3AED", key: "w" }, { n: "D", secs: DAY, col: "#2563EB", key: "d" }, { n: "4H", secs: 14400, col: "#DC2626", key: "h4" },
+  { n: "1H", secs: 3600, col: "#EA580C", key: "h1" }, { n: "15m", secs: 900, col: "#DB2777", key: "m15" },
+];
+export function snrLite(bars, p) {
+  const out = EMPTY(), n = bars.length, tf = chartSecs(bars), atr = atrArr(bars), STR = p.strength;
+  const aggs = TFS.map((x) => (p[x.key] && x.secs >= tf ? aggregate(bars, x.secs) : null));
+  const bias = (secs) => (tf <= secs ? htfBias(bars, secs) : null), bD = bias(DAY), b4 = bias(14400);
+  const biasUp = (i) => (bD ? bD(i) === 1 : true) && (b4 ? b4(i) === 1 : true) && (bD || b4), biasDn = (i) => (bD ? bD(i) === -1 : true) && (b4 ? b4(i) === -1 : true) && (bD || b4);
+  const autoBias = tf < 3600 || tf >= 14400, minLvlSecs = tf < 3600 ? 3600 : tf;
+  const pivH = [], pivL = [];
+  aggs.forEach((a, ti) => { if (!a) return; const cs = a.buckets.map((b) => b.c); pivH[ti] = pivots(cs, STR, true); pivL[ti] = pivots(cs, STR, false); });
+  const snr = [];
+  const add = (price, isRes, tfi, gap, missed, used, t1, born) => {
+    const same = snr.filter((s) => s.tfi === tfi && s.isRes === isRes);
+    if (same.length >= p.keepN) snr.splice(snr.indexOf(same[0]), 1);
+    snr.push({ price, isRes, tfi, gap, fresh: !used, missed, flipped: false, born, t1 });
+  };
+  const sweepH = [], sweepL = []; const ph3 = pivots(bars.map((b) => b.high), 3, true), pl3 = pivots(bars.map((b) => b.low), 3, false);
+  let swH = null, swHb = 0, swL = null, swLb = 0;
+  const dbg = { touchB: 0, touchS: 0, goL: 0, goS: 0, biasBlock: 0, gradeBlock: 0, riskBlock: 0 };
+  let pb = { st: 0 }, ps = { st: 0 }, trade = null, lastEnd = -1e9; const done = [];
+  const minGrade = ["C", "B", "A", "A+"][p.minGrade] || "C", grank = (g) => ({ "A+": 4, A: 3, B: 2, C: 1 })[g];
+  const grade = (s) => (s >= 8 ? "A+" : s >= 6 ? "A" : s >= 4 ? "B" : "C");
+  const score = (tfi, sw, cnt, biasOk, wickOk, eng) => 4 - tfi + (sw ? 2 : 0) + (biasOk ? 2 : 0) + (cnt >= 2 ? 1 : 0) + (wickOk ? 1 : 0) + (eng ? 1 : 0);
+
+  for (let i = 1; i < n; i++) {
+    const b = bars[i], A = atr[i] ?? b.high - b.low, tol = A * p.tol;
+    if (ph3[i] != null) { swH = ph3[i]; swHb = i - 3; } if (pl3[i] != null) { swL = pl3[i]; swLb = i - 3; }
+    const sweepHi = swH != null && i - swHb <= 30 && b.high > swH && b.close < swH, sweepLo = swL != null && i - swLb <= 30 && b.low < swL && b.close > swL;
+    // new candle of each timeframe: break/flip, MISS, then new levels
+    aggs.forEach((a, ti) => {
+      if (!a) return; const k = a.idx[i]; if (k === a.idx[i - 1]) return;
+      const c1 = a.buckets[k - 1]?.c;
+      for (let q = snr.length - 1; q >= 0; q--) {
+        const L = snr[q]; if (L.tfi !== ti) continue;
+        const brk = c1 != null && (L.isRes ? c1 > L.price : c1 < L.price);
+        if (brk) { if (p.flip && !L.flipped) { L.isRes = !L.isRes; L.born = i; L.flipped = true; L.fresh = true; L.missed = false; } else snr.splice(q, 1); }
+        else if (!L.missed && L.born < i) L.missed = true;
+      }
+      const pc = k - 1 - STR;
+      if (pc >= 0 && pivH[ti][k - 1] != null) { const lv = a.buckets[pc].c, rest = a.buckets.slice(pc + 2, k); add(lv, true, ti, false, STR >= 2 && rest.some((x) => x.h < lv), STR >= 2 && rest.some((x) => x.h >= lv), a.buckets[pc].t, i); }
+      if (pc >= 0 && pivL[ti][k - 1] != null) { const lv = a.buckets[pc].c, rest = a.buckets.slice(pc + 2, k); add(lv, false, ti, false, STR >= 2 && rest.some((x) => x.l > lv), STR >= 2 && rest.some((x) => x.l <= lv), a.buckets[pc].t, i); }
+    });
+    // touches
+    let bRank = 0, bTf = -1, bLvl = null, bT1 = 0, bCnt = 0, bFlip = false, sRank = 0, sTf = -1, sLvl = null, sT1 = 0, sCnt = 0, sFlip = false;
+    const bodyTop = Math.max(b.open, b.close), bodyBot = Math.min(b.open, b.close);
+    for (let q = snr.length - 1; q >= 0; q--) {
+      const L = snr[q];
+      const body = L.isRes ? bodyTop >= L.price : bodyBot <= L.price, wick = !body && (L.isRes ? b.high >= L.price - tol : b.low <= L.price + tol);
+      if (!wick) continue;
+      const ok = (L.fresh || !p.fresh) && (L.missed || !p.miss) && (p.flipT || !L.flipped) && TFS[L.tfi].secs >= minLvlSecs;
+      if (ok && L.isRes) { sCnt++; if (5 - L.tfi > sRank) { sRank = 5 - L.tfi; sTf = L.tfi; sLvl = L.price; sT1 = L.t1; sFlip = L.flipped; } }
+      else if (ok) { bCnt++; if (5 - L.tfi > bRank) { bRank = 5 - L.tfi; bTf = L.tfi; bLvl = L.price; bT1 = L.t1; bFlip = L.flipped; } }
+      if (L.fresh) { L.fresh = false; if (!p.flip) snr.splice(q, 1); }
+    }
+    const buyTouch = bCnt > 0 && (sweepLo || !p.sweep), sellTouch = sCnt > 0 && (sweepHi || !p.sweep);
+    const bodyAbs = Math.abs(b.close - b.open), prev = bars[i - 1];
+    const bullEng = b.close > b.open && prev.close < prev.open && b.close >= prev.open && b.open <= prev.close, bearEng = b.close < b.open && prev.close > prev.open && b.close <= prev.open && b.open >= prev.close;
+    const wickB = Math.min(b.open, b.close) - b.low >= Math.max(bodyAbs, A * 0.1) * 1.5, wickS = b.high - Math.max(b.open, b.close) >= Math.max(bodyAbs, A * 0.1) * 1.5;
+    const loN = Math.min(...bars.slice(Math.max(0, i - p.boLook), i).map((x) => x.low)), hiN = Math.max(...bars.slice(Math.max(0, i - p.boLook), i).map((x) => x.high));
+    const tagOf = (tfi, flip, sw, cnt) => `${TFS[tfi].n}${flip ? " FLIP" : " SnR"}${sw ? " + LS" : ""}${cnt >= 2 ? " ×" + cnt : ""}`;
+    let goLong = false, goShort = false, ext = null, elvl = null, tag = "", sc = 0, touchInfo = null;
+    const mode = p.entry; // 0 breakout+retest, 1 touch candle, 2 engulfing
+    if (buyTouch) {
+      if (mode === 1 || (mode === 2 && bullEng)) { goLong = !p.rejC || b.close > b.open; ext = b.low; elvl = mode === 1 ? bLvl : b.close; tag = tagOf(bTf, bFlip, sweepLo, bCnt) + (mode === 2 ? " + ENG" : ""); sc = score(bTf, sweepLo, bCnt, biasUp(i), wickB, bullEng); pb = { st: 0 }; touchInfo = { buy: true, tfi: bTf, lvl: bLvl, t1: bT1 }; }
+      else pb = { st: 1, lvl: bLvl, ext: b.low, bl: hiN, bar: i, tag: tagOf(bTf, bFlip, sweepLo, bCnt), sc: score(bTf, sweepLo, bCnt, biasUp(i), wickB, bullEng), tfi: bTf, t1: bT1 };
+    } else if (pb.st === 1) {
+      pb.ext = Math.min(pb.ext, b.low);
+      if (b.close < pb.lvl || i - pb.bar > p.cbars) pb = { st: 0 };
+      else if (mode === 2 && bullEng) { goLong = true; ext = pb.ext; elvl = b.close; tag = pb.tag + " + ENG"; sc = pb.sc + 1; pb = { st: 0 }; }
+      else if (mode === 0 && b.close > pb.bl) { pb.st = 2; pb.bob = i; }
+    } else if (pb.st === 2) {
+      if (b.low < pb.ext || i - pb.bob > p.rbars) pb = { st: 0 };
+      else if (b.low <= pb.bl) { goLong = true; ext = pb.ext; elvl = pb.bl; tag = pb.tag + " + BO"; sc = pb.sc + 1; touchInfo = { buy: true, tfi: pb.tfi, lvl: pb.lvl, t1: pb.t1 }; pb = { st: 0 }; }
+    }
+    if (sellTouch) {
+      if (mode === 1 || (mode === 2 && bearEng)) { goShort = !p.rejC || b.close < b.open; ext = b.high; elvl = mode === 1 ? sLvl : b.close; tag = tagOf(sTf, sFlip, sweepHi, sCnt) + (mode === 2 ? " + ENG" : ""); sc = score(sTf, sweepHi, sCnt, biasDn(i), wickS, bearEng); ps = { st: 0 }; touchInfo = { buy: false, tfi: sTf, lvl: sLvl, t1: sT1 }; }
+      else ps = { st: 1, lvl: sLvl, ext: b.high, bl: loN, bar: i, tag: tagOf(sTf, sFlip, sweepHi, sCnt), sc: score(sTf, sweepHi, sCnt, biasDn(i), wickS, bearEng), tfi: sTf, t1: sT1 };
+    } else if (ps.st === 1) {
+      ps.ext = Math.max(ps.ext, b.high);
+      if (b.close > ps.lvl || i - ps.bar > p.cbars) ps = { st: 0 };
+      else if (mode === 2 && bearEng) { goShort = true; ext = ps.ext; elvl = b.close; tag = ps.tag + " + ENG"; sc = ps.sc + 1; ps = { st: 0 }; }
+      else if (mode === 0 && b.close < ps.bl) { ps.st = 2; ps.bob = i; }
+    } else if (ps.st === 2) {
+      if (b.high > ps.ext || i - ps.bob > p.rbars) ps = { st: 0 };
+      else if (b.high >= ps.bl) { goShort = true; ext = ps.ext; elvl = ps.bl; tag = ps.tag + " + BO"; sc = ps.sc + 1; touchInfo = { buy: false, tfi: ps.tfi, lvl: ps.lvl, t1: ps.t1 }; ps = { st: 0 }; }
+    }
+    if (buyTouch) dbg.touchB++; if (sellTouch) dbg.touchS++; if (goLong) dbg.goL++; if (goShort) dbg.goS++;
+    if (goLong && goShort) { goLong = false; goShort = false; }
+    if (autoBias) { const bl = goLong || goShort; goLong = goLong && biasUp(i); goShort = goShort && biasDn(i); if (bl && !goLong && !goShort) dbg.biasBlock++; }
+    const g = grade(sc); if (grank(g) < grank(minGrade)) { goLong = false; goShort = false; }
+    // manage the open trade
+    if (trade && i > trade.bar) {
+      const hitSL = trade.dir === 1 ? b.low <= trade.sl : b.high >= trade.sl, hitTP = trade.dir === 1 ? b.high >= trade.tp : b.low <= trade.tp;
+      if (!hitSL && (trade.dir === 1 ? b.high >= trade.tp1 : b.low <= trade.tp1)) trade.hit1 = true;
+      if (hitSL || hitTP || i - trade.bar >= p.maxBars) { trade.endI = i; trade.res = hitSL ? (trade.hit1 ? "TP1 ✓ then SL" : "SL -1R") : hitTP ? `TP2 ✓ +${trade.rr.toFixed(1)}R` : "closed"; trade.win = !hitSL || trade.hit1; done.push(trade); trade = null; lastEnd = i; }
+    }
+    // open a new trade
+    if (p.trades && !trade && i - lastEnd >= p.cool && (goLong || goShort) && elvl != null) {
+      const dir = goLong ? 1 : -1, e = mode === 1 ? (goLong ? Math.max(elvl, b.low) : Math.min(elvl, b.high)) : elvl;
+      const rk = Math.max(Math.abs(e - (dir === 1 ? ext - A * p.buf : ext + A * p.buf)), A * p.minRisk), sl = e - dir * rk;
+      if (rk > 0 && rk <= A * p.maxRisk) {
+        let tp = e + dir * rk * p.rr;
+        if (p.tgt === 0) { let best = null; for (const L of snr) if (L.isRes === (dir === 1)) { const d = dir === 1 ? L.price - e : e - L.price; if (d >= rk * p.minRR && d <= rk * p.maxRR && (best == null || d < Math.abs(best - e))) best = L.price; } if (best != null) tp = best; }
+        const rr = Math.abs(tp - e) / rk, tp1 = e + dir * rk * Math.min(p.tp1, rr);
+        trade = { dir, bar: i, entry: e, sl, tp, tp1, rr, grade: g, tag, endI: null, hit1: false };
+        out.markers.push({ time: b.time, position: dir === 1 ? "belowBar" : "aboveBar", shape: dir === 1 ? "arrowUp" : "arrowDown", color: dir === 1 ? GREEN : RED, text: `${dir === 1 ? "BUY" : "SELL"} ${g}` });
+        if (touchInfo) { out.segments.push({ t1: touchInfo.t1, t2: b.time, price: touchInfo.lvl, color: TFS[touchInfo.tfi].col, text: "" }); }
+      }
+    }
+  }
+  // trades → boxes
+  for (const tr of [...done, ...(trade ? [trade] : [])].slice(-p.keep)) {
+    const t1 = bars[tr.bar].time, endIdx = tr.endI != null ? Math.max(tr.endI, tr.bar + p.minW) : null, t2 = endIdx == null ? null : bars[Math.min(endIdx, n - 1)].time;
+    out.zones.push({ t1, t2, top: Math.max(tr.entry, tr.tp), bottom: Math.min(tr.entry, tr.tp), color: GREEN, label: `${tr.dir === 1 ? "BUY" : "SELL"} ${tr.grade} · 1:${tr.rr.toFixed(1)}  ${tr.tag}` });
+    out.zones.push({ t1, t2, top: Math.max(tr.entry, tr.sl), bottom: Math.min(tr.entry, tr.sl), color: RED, label: "" });
+    out.segments.push({ t1, t2, price: tr.tp1, color: "#059669", style: 2, text: `TP1 ${fmt(tr.tp1)}` }, { t1, t2, price: tr.tp, color: "#059669", text: `TP2 ${fmt(tr.tp)}` },
+      { t1, t2, price: tr.entry, color: "#2563eb", text: `Entry ${fmt(tr.entry)}` }, { t1, t2, price: tr.sl, color: "#dc2626", text: `SL ${fmt(tr.sl)}` });
+    if (tr.res && p.showRes) out.markers.push({ time: bars[tr.endI].time, position: "aboveBar", shape: "circle", color: tr.win ? GREEN : RED, text: tr.res });
+  }
+  // live levels
+  const KIND = (s) => (s.flipped ? (s.isRes ? "SBR" : "RBS") : s.gap ? "GAP" : s.isRes ? "RES" : "SUP");
+  for (const L of snr) out.segments.push({ t1: L.t1, t2: null, price: L.price, color: TFS[L.tfi].col, style: L.fresh ? 0 : 2, width: L.tfi <= 1 ? 2 : 1, opacity: L.fresh ? 1 : 0.55, text: `${TFS[L.tfi].n} ${KIND(L)}${L.fresh ? "" : " ·used"}`, left: true });
+  const none = aggs.every((a) => !a);
+  out.debug = dbg;
+  out.note = none ? "No SnR timeframe is at or above the chart timeframe — switch a timeframe on or move to a lower chart." : `${snr.length} live levels`;
+  return out;
+}
+
+// ═════════════════════════════════════════════════════════════════════
+// 3. ICT/SMC INSTITUTIONAL SYSTEM v6.6 · GOLD — core port
+// ═════════════════════════════════════════════════════════════════════
+export function ictSmc(bars, p) {
+  const out = EMPTY(), n = bars.length, tf = chartSecs(bars), gold = p.gold === 1;
+  const atr = atrArr(bars), atr50 = atrArr(bars, 50), c = closes(bars), eF = emaArr(c, 9), eS = emaArr(c, 21), eT = emaArr(c, 50), eB = emaArr(c, 200);
+  const H = (i) => bars[i].high, L = (i) => bars[i].low, C = (i) => bars[i].close, O = (i) => bars[i].open, body = (i) => Math.abs(C(i) - O(i)), rng = (i) => H(i) - L(i) + 1e-10;
+  const A = (i) => atr[i] ?? H(i) - L(i);
+  // HTF context (built from loaded candles)
+  const bD = htfBias(bars, DAY), b4 = htfBias(bars, 14400), b1 = htfBias(bars, 3600);
+  const a4 = aggregate(bars, 14400), aD = aggregate(bars, DAY);
+  const hl20 = (a) => (i) => { const k = a.idx[i] - 1; if (k < 0) return null; const s = a.buckets.slice(Math.max(0, k - 19), k + 1); return { h: Math.max(...s.map((x) => x.h)), l: Math.min(...s.map((x) => x.l)) }; };
+  const h4 = hl20(a4), hD = hl20(aD);
+  const vw = vwapArr(bars, (t) => Math.floor(t / DAY));
+  const ph10 = pivots(bars.map((b) => b.high), 10, true), pl10 = pivots(bars.map((b) => b.low), 10, false), ph5 = pivots(bars.map((b) => b.high), 5, true), pl5 = pivots(bars.map((b) => b.low), 5, false);
+  const step = p.psy, grade = (s) => (s >= 8 ? "A" : s >= 6 ? "B" : s >= 5 ? "C" : "D");
+  const psyNear = (px, tol) => Math.abs(px - Math.round(px / step) * step) <= tol;
+  const last = { ssl: -1e9, bsl: -1e9, bullBrk: -1e9, bearBrk: -1e9, bullImb: -1e9, bearImb: -1e9 };
+
+  let swPH = null, swPHi = 0, swPL = null, swPLi = 0, swTrend = true, inPH = null, inPHi = 0, inPL = null, inPLi = 0, inTrend = true;
+  const obs = [], fvgs = [], ifvgs = [], bosSegs = [];
+  let bullSeq = 0, bullSweepBar = 0, bullMssBar = 0, bullZoneBar = 0, bullSwept = null, bearSeq = 0, bearSweepBar = 0, bearMssBar = 0, bearZoneBar = 0, bearSwept = null, bullSrc = "", bearSrc = "";
+  const sigs = [];
+  const dbg = { ssl: 0, bsl: 0, mss: 0, st2: 0, st3: 0, retest: 0, confirm: 0, gradeFail: 0 };
+
+  const parts = (i, bull, h, l, dispAtr, isFvg, htfUp, hc) => {
+    const d = dispAtr >= 2 ? 2 : dispAtr >= 1.2 ? 1 : 0, sz = (h - l) / (A(i) + 1e-10);
+    const p2 = isFvg ? (sz >= 1 ? 2 : sz >= 0.5 ? 1 : 0) : (i - (bull ? last.bullImb : last.bearImb) <= 3 ? 2 : 0);
+    const sw = i - (bull ? last.ssl : last.bsl) <= p.sweepLb ? 2 : 0, ht = bull === htfUp ? 1 : 0;
+    const pn = Math.round(((h + l) / 2) / step) * step, ps = pn >= l - A(i) * 0.25 && pn <= h + A(i) * 0.25 ? 1 : 0;
+    return { d, p2, sw, ht, ps, hc, sum: d + p2 + sw + ht + ps + hc };
+  };
+
+  for (let i = 12; i < n; i++) {
+    const a = A(i), a1 = atr[i - 1] ?? a, time = bars[i].time;
+    // ── structure
+    if (ph10[i] != null) { swPH = ph10[i]; swPHi = i - 10; } if (pl10[i] != null) { swPL = pl10[i]; swPLi = i - 10; }
+    const swBullBos = swPH != null && C(i - 1) > swPH && C(i - 2) <= swPH, swBearBos = swPL != null && C(i - 1) < swPL && C(i - 2) >= swPL;
+    const swBullChoch = swBullBos && !swTrend, swBearChoch = swBearBos && swTrend;
+    if (swBullBos) { swTrend = true; if (p.showMs) out.segments.push({ t1: bars[swPHi].time, t2: bars[i - 1].time, price: swPH, color: swBullChoch ? "#A855F7" : "#22C55E", width: swBullChoch ? 2 : 1, text: swBullChoch ? "CHoCH ▲" : "BOS ▲" }); }
+    if (swBearBos) { swTrend = false; if (p.showMs) out.segments.push({ t1: bars[swPLi].time, t2: bars[i - 1].time, price: swPL, color: swBearChoch ? "#EC4899" : "#EF4444", width: swBearChoch ? 2 : 1, text: swBearChoch ? "CHoCH ▼" : "BOS ▼" }); }
+    if (ph5[i] != null) { inPH = ph5[i]; inPHi = i - 5; } if (pl5[i] != null) { inPL = pl5[i]; inPLi = i - 5; }
+    const ibBull = inPH != null && C(i - 1) > inPH && C(i - 2) <= inPH && (swPH == null || Math.abs(inPH - swPH) > a * 0.1), ibBear = inPL != null && C(i - 1) < inPL && C(i - 2) >= inPL && (swPL == null || Math.abs(inPL - swPL) > a * 0.1);
+    const inBullChoch = ibBull && !inTrend, inBearChoch = ibBear && inTrend;
+    if (ibBull) inTrend = true; if (ibBear) inTrend = false;
+    const mssBull = C(i - 1) > O(i - 1) && body(i - 1) > a && body(i - 1) / rng(i - 1) > 0.45 && inPH != null && C(i - 1) > inPH && !inTrend;
+    const mssBear = C(i - 1) < O(i - 1) && body(i - 1) > a && body(i - 1) / rng(i - 1) > 0.45 && inPL != null && C(i - 1) < inPL && inTrend;
+    // key-level context
+    const lo20 = Math.min(...bars.slice(i - 20, i).map((x) => x.low)), hi20 = Math.max(...bars.slice(i - 20, i).map((x) => x.high));
+    if (L(i) < lo20 && C(i) > lo20) last.ssl = i; if (H(i) > hi20 && C(i) < hi20) last.bsl = i;
+    if (swBullBos || ibBull || mssBull) last.bullBrk = i; if (swBearBos || ibBear || mssBear) last.bearBrk = i;
+    if (L(i) > H(i - 2)) last.bullImb = i; if (H(i) < L(i - 2)) last.bearImb = i;
+    const htfUp = b4(i) === 1, x4 = h4(i), xD = hD(i);
+    const conf = (lvl) => [x4?.h, x4?.l, xD?.h, xD?.l].some((v) => v != null && Math.abs(lvl - v) < a * 0.5);
+    const score = (bull, h, l, disp, brk, isFvg) => parts(i, bull, h, l, disp, isFvg, htfUp, conf(h) || conf(l) ? 1 : 0).sum;
+    const pass = (s) => !p.kl || s >= p.klMin;
+
+    // ── order blocks
+    const addOb = (bull, swing) => {
+      for (let k = 1; k <= p.obLook; k++) {
+        const j = i - k; if (j < 0) break;
+        if (bull ? !(C(j) < O(j)) : !(C(j) > O(j))) continue;
+        const oh = Math.max(O(j), C(j)), ol = Math.min(O(j), C(j));
+        if (!(body(j) >= (swing ? a * 0.2 : a * 0.05))) continue;
+        const sc = score(bull, oh, ol, Math.max(body(i), body(i - 1)) / (a + 1e-10), swing ? 2 : 1, false);
+        if (!pass(sc)) break;
+        obs.push({ bull, swing, h: oh, l: ol, t1: bars[j].time, bar: i, sc, end: null }); break;
+      }
+    };
+    if (swBullBos || mssBull) addOb(true, true); if (swBearBos || mssBear) addOb(false, true);
+    if (p.iob) { /* internal OBs use the same detector on small-swing breaks */ if (ibBull) addOb(true, false); if (ibBear) addOb(false, false); }
+    for (const o of obs) { if (o.end != null) continue; if (o.bull ? C(i) < o.l : C(i) > o.h) o.end = i; }
+
+    // ── FVGs (gap between bar i-3 and bar i-1, displacement candle i-2)
+    const bullSz = L(i - 1) - H(i - 3), bearSz = L(i - 3) - H(i - 1);
+    const sizeOk = (sz) => (gold ? sz >= a * p.fvgAtr : sz > a * 0.1 && (sz / C(i)) * 100 >= 0.02);
+    const midDisp = body(i - 2) > a && body(i - 2) / rng(i - 2) > 0.5, disp2 = body(i - 2) / (a + 1e-10);
+    let newBullFvg = null, newBearFvg = null;
+    if (sizeOk(bullSz) && C(i - 2) > O(i - 2)) { const sc = score(true, L(i - 1), H(i - 3), disp2, i - last.bullBrk <= 3 ? 2 : 0, true); if (pass(sc)) newBullFvg = { bull: true, h: L(i - 1), l: H(i - 3), t1: bars[i - 2].time, bar: i, sc, strong: bullSz > a * 0.5 && midDisp, end: null }; }
+    if (sizeOk(bearSz) && C(i - 2) < O(i - 2)) { const sc = score(false, L(i - 3), H(i - 1), disp2, i - last.bearBrk <= 3 ? 2 : 0, true); if (pass(sc)) newBearFvg = { bull: false, h: L(i - 3), l: H(i - 1), t1: bars[i - 2].time, bar: i, sc, strong: bearSz > a * 0.5 && midDisp, end: null }; }
+    if (p.fvg) { if (newBullFvg) fvgs.push(newBullFvg); if (newBearFvg) fvgs.push(newBearFvg); }
+    let inBullFvgValid = false, inBearFvgValid = false, bullFvgStr = false, bearFvgStr = false, inBullIfvg = false, inBearIfvg = false;
+    for (const f of fvgs) {
+      if (f.end != null) continue;
+      const ce = (f.h + f.l) / 2;
+      if (C(i) >= f.l && C(i) <= f.h) { if (f.bull) { if (C(i) >= ce) inBullFvgValid = true; if (f.strong) bullFvgStr = true; } else { if (C(i) <= ce) inBearFvgValid = true; if (f.strong) bearFvgStr = true; } }
+      if (f.bull ? C(i) < f.l : C(i) > f.h) {
+        f.end = i;
+        if (p.ifvg && (!p.kl || body(i) / (a + 1e-10) >= 0.8)) ifvgs.push({ bull: !f.bull, h: f.h, l: f.l, t1: time, sc: f.sc, end: null });
+      }
+    }
+    for (const f of ifvgs) { if (f.end != null) continue; if (C(i) >= f.l && C(i) <= f.h) { if (f.bull) inBullIfvg = true; else inBearIfvg = true; } if (f.bull ? C(i) < f.l : C(i) > f.h) f.end = i; }
+    // OB containment (swing OBs only)
+    let bestBullObL = null, bestBearObH = null, bullObStr = false, bearObStr = false;
+    for (const o of obs) { if (o.end != null || !o.swing || C(i) < o.l || C(i) > o.h) continue; if (o.bull) { if (bestBullObL == null || o.l > bestBullObL) bestBullObL = o.l; } else if (bestBearObH == null || o.h < bestBearObH) bestBearObH = o.h; }
+    const inBullOb = bestBullObL != null, inBearOb = bestBearObH != null;
+
+    // ── signal engine
+    if (!p.signals) continue;
+    const lb = Math.max(Math.min(Math.round(p.sweepBase * Math.max(Math.min((atr50[i] ?? a) / (a + 1e-10), 2), 0.5)), 40), 5);
+    // NOTE: the Pine script takes highest/lowest(lb)[1], a window that still contains the candle being tested, so its
+    // sweep test can never be true. Here the window ends one candle earlier so the sweep can fire as intended.
+    const rh = Math.max(...bars.slice(Math.max(0, i - 1 - lb), i - 1).map((x) => x.high)), rl = Math.min(...bars.slice(Math.max(0, i - 1 - lb), i - 1).map((x) => x.low));
+    const bw = rl - L(i - 1), sw2 = H(i - 1) - rh;
+    const sslSweep = L(i - 1) < rl && C(i - 1) > rl && C(i - 1) > O(i - 1) && bw >= body(i - 1) * 0.3 && (!gold || bw >= a1 * 0.1);
+    const bslSweep = H(i - 1) > rh && C(i - 1) < rh && C(i - 1) < O(i - 1) && sw2 >= body(i - 1) * 0.3 && (!gold || sw2 >= a1 * 0.1);
+    if (bslSweep && bullSeq > 0) bullSeq = 0; if (sslSweep && bearSeq > 0) bearSeq = 0;
+    if (sslSweep) dbg.ssl++; if (bslSweep) dbg.bsl++; if (mssBull || mssBear) dbg.mss++;
+    if (sslSweep && bullSeq === 0) { bullSeq = 1; bullSweepBar = i - 1; bullSwept = rl; }
+    if (bslSweep && bearSeq === 0) { bearSeq = 1; bearSweepBar = i - 1; bearSwept = rh; }
+    if (bullSeq === 1) { if (i - bullSweepBar > p.mssMax) bullSeq = 0; else if (mssBull || swBullChoch || inBullChoch) { bullSeq = 2; bullMssBar = i; } }
+    if (bearSeq === 1) { if (i - bearSweepBar > p.mssMax) bearSeq = 0; else if (mssBear || swBearChoch || inBearChoch) { bearSeq = 2; bearMssBar = i; } }
+    if (bullSeq === 2) { if (i - bullMssBar > p.zoneMax) bullSeq = 0; else if (newBullFvg && p.fvg) { bullSeq = 3; bullZoneBar = i; bullSrc = "FVG"; } else if (inBullIfvg) { bullSeq = 3; bullZoneBar = i; bullSrc = "IFVG"; } else if (inBullOb) { bullSeq = 3; bullZoneBar = i; bullSrc = "OB"; } }
+    if (bearSeq === 2) { if (i - bearMssBar > p.zoneMax) bearSeq = 0; else if (newBearFvg && p.fvg) { bearSeq = 3; bearZoneBar = i; bearSrc = "FVG"; } else if (inBearIfvg) { bearSeq = 3; bearZoneBar = i; bearSrc = "IFVG"; } else if (inBearOb) { bearSeq = 3; bearZoneBar = i; bearSrc = "OB"; } }
+    const bullRetest = bullSeq === 3 && i - bullZoneBar <= p.retestMax && (inBullFvgValid || inBullOb || inBullIfvg), bearRetest = bearSeq === 3 && i - bearZoneBar <= p.retestMax && (inBearFvgValid || inBearOb || inBearIfvg);
+    if (bullSeq === 3 && i - bullZoneBar > p.retestMax) bullSeq = 0; if (bearSeq === 3 && i - bearZoneBar > p.retestMax) bearSeq = 0;
+    if (bullSeq === 2 || bearSeq === 2) dbg.st2++; if (bullSeq === 3 || bearSeq === 3) dbg.st3++; if (bullRetest || bearRetest) dbg.retest++;
+    const zoneMid = (bull) => { const f = fvgs.filter((x) => x.end == null && x.bull === bull && C(i) >= x.l && C(i) <= x.h).pop(); return f ? (f.h + f.l) / 2 : bull ? (bestBullObL != null ? bestBullObL + a / 2 : null) : bestBearObH != null ? bestBearObH - a / 2 : null; };
+    const lowW = Math.min(O(i), C(i)) - L(i), upW = H(i) - Math.max(O(i), C(i));
+    const bullEng = C(i) > O(i) && O(i) <= C(i - 1) && C(i) > O(i - 1) && body(i) > body(i - 1) * 0.8, bearEng = C(i) < O(i) && O(i) >= C(i - 1) && C(i) < O(i - 1) && body(i) > body(i - 1) * 0.8;
+    const zm1 = zoneMid(true), zm2 = zoneMid(false);
+    const bullConfirm = bullRetest && (bullEng || (C(i) > O(i) && lowW >= body(i) * 0.2)) && (zm1 == null || C(i) >= zm1), bearConfirm = bearRetest && (bearEng || (C(i) < O(i) && upW >= body(i) * 0.2)) && (zm2 == null || C(i) <= zm2);
+    if (bullConfirm || bearConfirm) dbg.confirm++;
+    const up = (b4(i) === 1 ? 1 : 0) + (bD(i) === 1 ? 1 : 0) + (b1(i) === 1 ? 1 : 0), dn = (b4(i) === -1 ? 1 : 0) + (bD(i) === -1 ? 1 : 0) + (b1(i) === -1 ? 1 : 0);
+    const vwOk = num(vw[i]), emaBull = eF[i] > eS[i], emaBear = eF[i] < eS[i];
+    const sBull = () => (up === 3 ? 4 : up >= 2 ? 2 : up >= 1 ? 1 : 0) + (sslSweep ? 2 + (bw > a * 0.3 ? 1 : 0) : 0) + (mssBull ? 3 : swBullChoch || inBullChoch ? 2 : swBullBos ? 1 : 0) + (inBullFvgValid ? 1 + (bullFvgStr ? 1 : 0) : inBullIfvg ? 1 : 0) + (inBullOb ? 1 : 0) + (swTrend ? 2 : 0) + (emaBull ? 1 : 0) + (vwOk && C(i) > vw[i] ? 1 : 0) + (psyNear(L(i), Math.max(a * 0.35, 0.6)) ? 1 : 0);
+    const sBear = () => (dn === 3 ? 4 : dn >= 2 ? 2 : dn >= 1 ? 1 : 0) + (bslSweep ? 2 + (sw2 > a * 0.3 ? 1 : 0) : 0) + (mssBear ? 3 : swBearChoch || inBearChoch ? 2 : swBearBos ? 1 : 0) + (inBearFvgValid ? 1 + (bearFvgStr ? 1 : 0) : inBearIfvg ? 1 : 0) + (inBearOb ? 1 : 0) + (!swTrend ? 2 : 0) + (emaBear ? 1 : 0) + (vwOk && C(i) < vw[i] ? 1 : 0) + (psyNear(H(i), Math.max(a * 0.35, 0.6)) ? 1 : 0);
+    const gradeOf = (s) => (s >= 16 ? "A+" : s >= 12 ? "A" : s >= 8 ? "B" : s >= 4 ? "C" : "–"), okG = (g) => g === "A+" || g === "A" || (p.showBC && (g === "B" || g === "C"));
+    const buf = a * (gold ? p.slBuf : 0.3), minRisk = a * (gold ? p.minRisk : 0.1);
+    for (const dir of [1, -1]) {
+      if (!(dir === 1 ? bullConfirm : bearConfirm)) continue;
+      const sc = dir === 1 ? sBull() : sBear(), g = gradeOf(sc); if (!okG(g) || sc < 4) { dbg.gradeFail++; continue; }
+      const raw = dir === 1 ? (bullSwept ?? bestBullObL ?? Math.min(...bars.slice(i - 4, i + 1).map((x) => x.low))) : (bearSwept ?? bestBearObH ?? Math.max(...bars.slice(i - 4, i + 1).map((x) => x.high)));
+      const rsk = Math.max(dir === 1 ? C(i) - (raw - buf) : raw + buf - C(i), minRisk), withHtf = dir === 1 ? up >= 2 : dn >= 2, finalR = withHtf ? p.tpAligned : p.tpCounter;
+      if (finalR < p.minRR) continue;
+      sigs.push({ dir, i, entry: C(i), sl: C(i) - dir * rsk, risk: rsk, finalR, g, sc, src: dir === 1 ? bullSrc : bearSrc, withHtf });
+      out.markers.push({ time, position: dir === 1 ? "belowBar" : "aboveBar", shape: dir === 1 ? "arrowUp" : "arrowDown", color: dir === 1 ? "#22C55E" : "#EF4444", text: `${dir === 1 ? "LONG" : "SHORT"} ${g}` });
+      if (dir === 1) bullSeq = 4; else bearSeq = 4;
+    }
+    if (sslSweep && bullSeq === 4) { bullSeq = 1; bullSweepBar = i - 1; bullSwept = rl; } if (bslSweep && bearSeq === 4) { bearSeq = 1; bearSweepBar = i - 1; bearSwept = rh; }
+  }
+
+  // ── drawing
+  const act = (arr, bull, max) => arr.filter((x) => x.bull === bull && x.end == null).slice(-max);
+  const zone = (z, base, label) => out.zones.push({ t1: z.t1, t2: z.end != null ? bars[z.end].time : null, top: z.h, bottom: z.l, color: base, label });
+  for (const bull of [true, false]) {
+    for (const o of act(obs, bull, p.obMax)) zone(o, bull ? "#22C55E" : "#EF4444", `${o.swing ? "OB" : "iOB"} ${grade(o.sc)} ${o.sc}`);
+    for (const f of act(fvgs, bull, 6)) zone(f, bull ? "#10B981" : "#F43F5E", `${f.strong ? "FVG+" : "FVG"} ${grade(f.sc)} ${f.sc}`);
+    for (const f of act(ifvgs, bull, 3)) zone(f, bull ? "#06B6D4" : "#F59E0B", `iFVG ${bull ? "▲" : "▼"}`);
+  }
+  out.segments.push(...bosSegs, ...out.segments.splice(0).slice(-p.msMax)); // keep the most recent structure lines
+  // signal boxes
+  for (const s of sigs.slice(-p.keep)) {
+    let endI = null, hit = null; const target = s.entry + s.dir * s.risk * s.finalR;
+    for (let j = s.i + 1; j < Math.min(n, s.i + 150); j++) { if (s.dir === 1 ? L(j) <= s.sl : H(j) >= s.sl) { endI = j; hit = "sl"; break; } if (s.dir === 1 ? H(j) >= target : L(j) <= target) { endI = j; hit = "tp"; break; } }
+    const t1 = bars[s.i].time, t2 = endI != null ? bars[endI].time : null, col = s.dir === 1 ? "#22C55E" : "#EF4444";
+    out.zones.push({ t1, t2, top: Math.max(s.entry, target), bottom: Math.min(s.entry, target), color: "#089981", label: `${s.dir === 1 ? "LONG" : "SHORT"} ${s.g} · ${s.src}${s.withHtf ? " · with HTF" : " · vs HTF"}` });
+    out.zones.push({ t1, t2, top: Math.max(s.entry, s.sl), bottom: Math.min(s.entry, s.sl), color: "#f23645", label: "" });
+    out.segments.push({ t1, t2, price: s.entry, color: "#9aa3b2", width: 2, text: `Entry ${fmt(s.entry)}` }, { t1, t2, price: s.sl, color: "#f23645", text: `SL ${fmt(s.sl)}` });
+    for (let r = 1; r <= p.tpCount; r++) { const px = s.entry + s.dir * s.risk * r; out.segments.push({ t1, t2, price: px, color: col, style: 2, opacity: r <= s.finalR ? 1 : 0.4, text: `TP${r} ${fmt(px)}` }); }
+    if (hit) out.markers.push({ time: bars[endI].time, position: s.dir === 1 ? "aboveBar" : "belowBar", shape: "circle", color: hit === "tp" ? "#22C55E" : "#EF4444", text: hit === "tp" ? `✓ +${s.finalR}R` : "✗ -1R" });
+  }
+  // lines
+  const mk = (arr) => arr.map((v, i) => ({ time: bars[i].time, value: v }));
+  if (p.showEma) out.lines.push(lineOf("ef", "#f5b842", 1, mk(eF)), lineOf("es", "#38bdf8", 1, mk(eS)));
+  if (p.showEmaSlow) out.lines.push(lineOf("et", "#fb923c", 1, mk(eT)), lineOf("eb", "#a78bfa", 2, mk(eB)));
+  if (p.showVwap) out.lines.push(lineOf("vw", "#2dd4bf", 1, mk(vw), 2));
+  // PDH/PDL/PWH/PWL
+  if (p.showPd && n > 2) {
+    const pd = prevDayAt(bars)(n - 1); if (pd) out.levels.push({ price: pd.h, color: "#fb7185", title: "PDH", style: 2 }, { price: pd.l, color: "#fb7185", title: "PDL", style: 2 });
+    const wk = bucketKey(bars[n - 1].time, WEEK), prevW = bars.filter((b) => bucketKey(b.time, WEEK) === wk - WEEK); if (prevW.length) out.levels.push({ price: Math.max(...prevW.map((b) => b.high)), color: "#fbbf24", title: "PWH", style: 1 }, { price: Math.min(...prevW.map((b) => b.low)), color: "#fbbf24", title: "PWL", style: 1 });
+  }
+  // psychological levels across the loaded range
+  if (p.showPsy) {
+    const sl = bars.slice(-500), lo = Math.min(...sl.map((b) => b.low)), hi = Math.max(...sl.map((b) => b.high)), mid = p.psy * 2, maj = p.psy * 4; let cnt = 0;
+    const first = sl[0].time;
+    for (let v = Math.ceil(lo / p.psy) * p.psy; v <= hi && cnt < 80; v += p.psy) {
+      const isMaj = Math.abs(v % maj) < 1e-6 || Math.abs((v % maj) - maj) < 1e-6, isMid = !isMaj && (Math.abs(v % mid) < 1e-6 || Math.abs((v % mid) - mid) < 1e-6);
+      if (!isMaj && !isMid && hi - lo > p.psy * 40) continue;
+      out.segments.push({ t1: first, t2: null, price: v, color: isMaj ? "#A78BFA" : isMid ? "#A78BFA" : "#60A5FA", width: 1, style: isMaj ? 0 : 2, opacity: isMaj ? 0.7 : isMid ? 0.4 : 0.3, text: isMaj || isMid ? fmt(v) : "", left: false }); cnt++;
+    }
+  }
+  out.note = gold ? "Gold tuning on" : "Gold tuning off"; out.debug = dbg;
+  return out;
+}

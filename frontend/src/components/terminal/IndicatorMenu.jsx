@@ -38,13 +38,16 @@ export default function IndicatorMenu({ slots, setSlots }) {
                 </div>
                 {def && <p className="tm-ind-about">{def.about}</p>}
                 {def && def.params.length > 0 && (
-                  <div className="tm-ind-params">
-                    {def.params.map((p) => (
-                      <label key={p.k}>{p.label}
-                        <input type="number" min={p.min} max={p.max} step={p.step || 1} value={s.params?.[p.k] ?? p.def} onChange={(e) => set(i, { params: { ...s.params, [p.k]: Number(e.target.value) } })} />
-                      </label>
-                    ))}
-                  </div>
+                  <details className="tm-ind-det" open={def.params.length <= 3}>
+                    <summary>Settings ({def.params.length})</summary>
+                    <div className="tm-ind-params">
+                      {def.params.map((p) => (
+                        <label key={p.k}>{p.label}
+                          <input type="number" min={p.min} max={p.max} step={p.step || 1} value={s.params?.[p.k] ?? p.def} onChange={(e) => set(i, { params: { ...s.params, [p.k]: Number(e.target.value) } })} />
+                        </label>
+                      ))}
+                    </div>
+                  </details>
                 )}
               </div>
             );

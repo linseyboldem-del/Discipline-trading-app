@@ -123,7 +123,7 @@
 .tm-ind{position:absolute;top:8px;right:72px;z-index:6}
 .tm-ind-btn{display:flex;align-items:center;gap:6px;background:#0c1428cc;color:#9fb0d0;border:1px solid #22304f;border-radius:8px;padding:5px 10px;font:600 12px inherit;cursor:pointer;backdrop-filter:blur(6px)}
 .tm-ind-btn.on{color:#2dd4bf;border-color:#1b6a52}
-.tm-ind-pop{position:absolute;top:34px;right:0;width:300px;background:#0c1428;border:1px solid #26365a;border-radius:12px;padding:10px;box-shadow:0 18px 40px -10px #000c}
+.tm-ind-pop{position:absolute;top:34px;right:0;width:360px;max-height:78vh;overflow-y:auto;z-index:20;background:#0c1428;border:1px solid #26365a;border-radius:12px;padding:10px;box-shadow:0 18px 40px -10px #000c}
 .tm-ind-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
 .tm-ind-head button{background:none;border:0;color:#8b9aba;cursor:pointer}
 .tm-ind-slot{padding:8px 0;border-top:1px solid #1c2845}
@@ -132,9 +132,10 @@
 .tm-ind-row select{flex:1;background:#070c1a;color:#e6e9f0;border:1px solid #26365a;border-radius:6px;padding:4px}
 .tm-ind-row input[type=color]{width:26px;height:24px;padding:0;border:0;background:none;cursor:pointer}
 .tm-ind-about{margin:4px 0 0 24px;font-size:11px;color:#7d8aa8}
-.tm-ind-params{display:flex;gap:8px;margin:6px 0 0 24px;flex-wrap:wrap}
+.tm-ind-params{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin:6px 0 0 24px}
+.tm-ind-det{margin:6px 0 0 24px}.tm-ind-det summary{cursor:pointer;font-size:11px;color:#d4a937}.tm-ind-det .tm-ind-params{margin-left:0}
 .tm-ind-params label{font-size:11px;color:#8b9aba;display:flex;flex-direction:column;gap:2px}
-.tm-ind-params input{width:78px;background:#070c1a;color:#e6e9f0;border:1px solid #26365a;border-radius:6px;padding:3px 5px}
+.tm-ind-params input{width:100%;background:#070c1a;color:#e6e9f0;border:1px solid #26365a;border-radius:6px;padding:3px 5px}
 .tm-ind-sw input{display:none}.tm-ind-sw span{display:block;width:30px;height:16px;border-radius:9px;background:#26365a;position:relative;cursor:pointer}
 .tm-ind-sw span:after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#9fb0d0;transition:.15s}
 .tm-ind-sw input:checked+span{background:#14776a}.tm-ind-sw input:checked+span:after{left:16px;background:#fff}
