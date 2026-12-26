@@ -339,7 +339,7 @@ export function snrLite(bars, p) {
 // ═════════════════════════════════════════════════════════════════════
 export function ictSmc(bars, p) {
   const out = EMPTY(), n = bars.length, tf = chartSecs(bars), gold = p.gold === 1;
-  const atr = atrArr(bars), atr50 = atrArr(bars, 50), c = closes(bars), eF = emaArr(c, 9), eS = emaArr(c, 21), eT = emaArr(c, 50), eB = emaArr(c, 200);
+  const atr = atrArr(bars), atr50 = atrArr(bars, 50), c = closes(bars), eF = emaArr(c, p.emaF), eS = emaArr(c, p.emaS), eT = emaArr(c, p.emaT), eB = emaArr(c, p.emaB);
   const H = (i) => bars[i].high, L = (i) => bars[i].low, C = (i) => bars[i].close, O = (i) => bars[i].open, body = (i) => Math.abs(C(i) - O(i)), rng = (i) => H(i) - L(i) + 1e-10;
   const A = (i) => atr[i] ?? H(i) - L(i);
   // HTF context (built from loaded candles)
@@ -349,7 +349,11 @@ export function ictSmc(bars, p) {
   const h4 = hl20(a4), hD = hl20(aD);
   const vw = vwapArr(bars, (t) => Math.floor(t / DAY));
   const ph10 = pivots(bars.map((b) => b.high), 10, true), pl10 = pivots(bars.map((b) => b.low), 10, false), ph5 = pivots(bars.map((b) => b.high), 5, true), pl5 = pivots(bars.map((b) => b.low), 5, false);
-  const step = p.psy, grade = (s) => (s >= 8 ? "A" : s >= 6 ? "B" : s >= 5 ? "C" : "D");
+  const step = p.psy, ivPH = pivots(bars.map((b) => b.high), p.iobLen, true), ivPL = pivots(bars.map((b) => b.low), p.iobLen, false);
+  let iobHv = null, iobHb = true, iobLv = null, iobLb = true;
+  const capOb = p.obMax * 2 + (p.iob ? p.iobMax : 0);
+  const trim = (arr, bull, cap, i) => { const live = arr.filter((x) => x.bull === bull && x.end == null); for (let q = 0; q < live.length - cap; q++) live[q].end = i; };
+  const grade = (s) => (s >= 8 ? "A" : s >= 6 ? "B" : s >= 5 ? "C" : "D");
   const psyNear = (px, tol) => Math.abs(px - Math.round(px / step) * step) <= tol;
   const last = { ssl: -1e9, bsl: -1e9, bullBrk: -1e9, bearBrk: -1e9, bullImb: -1e9, bearImb: -1e9 };
 
@@ -381,6 +385,9 @@ export function ictSmc(bars, p) {
     if (ibBull) inTrend = true; if (ibBear) inTrend = false;
     const mssBull = C(i - 1) > O(i - 1) && body(i - 1) > a && body(i - 1) / rng(i - 1) > 0.45 && inPH != null && C(i - 1) > inPH && !inTrend;
     const mssBear = C(i - 1) < O(i - 1) && body(i - 1) > a && body(i - 1) / rng(i - 1) > 0.45 && inPL != null && C(i - 1) < inPL && inTrend;
+    let iBrkBull = false, iBrkBear = false;
+    if (ivPH[i] != null) { iobHv = ivPH[i]; iobHb = false; } if (ivPL[i] != null) { iobLv = ivPL[i]; iobLb = false; }
+    if (!iobHb && iobHv != null && C(i) > iobHv) { iBrkBull = true; iobHb = true; } if (!iobLb && iobLv != null && C(i) < iobLv) { iBrkBear = true; iobLb = true; }
     // key-level context
     const lo20 = Math.min(...bars.slice(i - 20, i).map((x) => x.low)), hi20 = Math.max(...bars.slice(i - 20, i).map((x) => x.high));
     if (L(i) < lo20 && C(i) > lo20) last.ssl = i; if (H(i) > hi20 && C(i) < hi20) last.bsl = i;
@@ -396,25 +403,25 @@ export function ictSmc(bars, p) {
       for (let k = 1; k <= p.obLook; k++) {
         const j = i - k; if (j < 0) break;
         if (bull ? !(C(j) < O(j)) : !(C(j) > O(j))) continue;
-        const oh = Math.max(O(j), C(j)), ol = Math.min(O(j), C(j));
-        if (!(body(j) >= (swing ? a * 0.2 : a * 0.05))) continue;
+        const oh = p.obRange === 1 ? H(j) : Math.max(O(j), C(j)), ol = p.obRange === 1 ? L(j) : Math.min(O(j), C(j));
+        if (!(body(j) >= (swing ? a * p.obMinBody : a * p.iobMin))) continue;
         const sc = score(bull, oh, ol, Math.max(body(i), body(i - 1)) / (a + 1e-10), swing ? 2 : 1, false);
         if (!pass(sc)) break;
-        obs.push({ bull, swing, h: oh, l: ol, t1: bars[j].time, bar: i, sc, end: null }); break;
+        obs.push({ bull, swing, h: oh, l: ol, t1: bars[j].time, bar: i, sc, end: null }); trim(obs, bull, capOb, i); break;
       }
     };
     if (swBullBos || mssBull) addOb(true, true); if (swBearBos || mssBear) addOb(false, true);
-    if (p.iob) { /* internal OBs use the same detector on small-swing breaks */ if (ibBull) addOb(true, false); if (ibBear) addOb(false, false); }
-    for (const o of obs) { if (o.end != null) continue; if (o.bull ? C(i) < o.l : C(i) > o.h) o.end = i; }
+    if (p.iob) { if (iBrkBull) addOb(true, false); if (iBrkBear) addOb(false, false); }
+    for (const o of obs) { if (o.end != null) continue; const mid = (o.h + o.l) / 2; if (o.bull ? C(i) < o.l || (p.obMitig === 1 && C(i) < mid) : C(i) > o.h || (p.obMitig === 1 && C(i) > mid)) o.end = i; }
 
     // ── FVGs (gap between bar i-3 and bar i-1, displacement candle i-2)
     const bullSz = L(i - 1) - H(i - 3), bearSz = L(i - 3) - H(i - 1);
-    const sizeOk = (sz) => (gold ? sz >= a * p.fvgAtr : sz > a * 0.1 && (sz / C(i)) * 100 >= 0.02);
+    const sizeOk = (sz) => (gold ? sz >= a * p.fvgAtr : sz > a * 0.1 && (sz / C(i)) * 100 >= p.fvgPct);
     const midDisp = body(i - 2) > a && body(i - 2) / rng(i - 2) > 0.5, disp2 = body(i - 2) / (a + 1e-10);
     let newBullFvg = null, newBearFvg = null;
     if (sizeOk(bullSz) && C(i - 2) > O(i - 2)) { const sc = score(true, L(i - 1), H(i - 3), disp2, i - last.bullBrk <= 3 ? 2 : 0, true); if (pass(sc)) newBullFvg = { bull: true, h: L(i - 1), l: H(i - 3), t1: bars[i - 2].time, bar: i, sc, strong: bullSz > a * 0.5 && midDisp, end: null }; }
     if (sizeOk(bearSz) && C(i - 2) < O(i - 2)) { const sc = score(false, L(i - 3), H(i - 1), disp2, i - last.bearBrk <= 3 ? 2 : 0, true); if (pass(sc)) newBearFvg = { bull: false, h: L(i - 3), l: H(i - 1), t1: bars[i - 2].time, bar: i, sc, strong: bearSz > a * 0.5 && midDisp, end: null }; }
-    if (p.fvg) { if (newBullFvg) fvgs.push(newBullFvg); if (newBearFvg) fvgs.push(newBearFvg); }
+    if (p.fvg) { if (newBullFvg) { fvgs.push(newBullFvg); trim(fvgs, true, p.fvgMax, i); } if (newBearFvg) { fvgs.push(newBearFvg); trim(fvgs, false, p.fvgMax, i); } }
     let inBullFvgValid = false, inBearFvgValid = false, bullFvgStr = false, bearFvgStr = false, inBullIfvg = false, inBearIfvg = false;
     for (const f of fvgs) {
       if (f.end != null) continue;
@@ -422,7 +429,7 @@ export function ictSmc(bars, p) {
       if (C(i) >= f.l && C(i) <= f.h) { if (f.bull) { if (C(i) >= ce) inBullFvgValid = true; if (f.strong) bullFvgStr = true; } else { if (C(i) <= ce) inBearFvgValid = true; if (f.strong) bearFvgStr = true; } }
       if (f.bull ? C(i) < f.l : C(i) > f.h) {
         f.end = i;
-        if (p.ifvg && (!p.kl || body(i) / (a + 1e-10) >= 0.8)) ifvgs.push({ bull: !f.bull, h: f.h, l: f.l, t1: time, sc: f.sc, end: null });
+        if (p.ifvg && (!p.kl || body(i) / (a + 1e-10) >= p.ifvgDisp)) ifvgs.push({ bull: !f.bull, h: f.h, l: f.l, t1: time, sc: f.sc, end: null });
       }
     }
     for (const f of ifvgs) { if (f.end != null) continue; if (C(i) >= f.l && C(i) <= f.h) { if (f.bull) inBullIfvg = true; else inBearIfvg = true; } if (f.bull ? C(i) < f.l : C(i) > f.h) f.end = i; }
@@ -480,13 +487,14 @@ export function ictSmc(bars, p) {
   const act = (arr, bull, max) => arr.filter((x) => x.bull === bull && x.end == null).slice(-max);
   const zone = (z, base, label) => out.zones.push({ t1: z.t1, t2: z.end != null ? bars[z.end].time : null, top: z.h, bottom: z.l, color: base, label });
   for (const bull of [true, false]) {
-    for (const o of act(obs, bull, p.obMax)) zone(o, bull ? "#22C55E" : "#EF4444", `${o.swing ? "OB" : "iOB"} ${grade(o.sc)} ${o.sc}`);
-    for (const f of act(fvgs, bull, 6)) zone(f, bull ? "#10B981" : "#F43F5E", `${f.strong ? "FVG+" : "FVG"} ${grade(f.sc)} ${f.sc}`);
-    for (const f of act(ifvgs, bull, 3)) zone(f, bull ? "#06B6D4" : "#F59E0B", `iFVG ${bull ? "▲" : "▼"}`);
+    for (const o of act(obs, bull, capOb)) zone(o, bull ? "#22C55E" : "#EF4444", `${o.swing ? "OB" : "iOB"} ${grade(o.sc)} ${o.sc}`);
+    for (const f of act(fvgs, bull, p.fvgMax)) zone(f, bull ? "#10B981" : "#F43F5E", `${f.strong ? "FVG+" : "FVG"} ${grade(f.sc)} ${f.sc}`);
+    for (const f of act(ifvgs, bull, p.ifvgMax)) zone(f, bull ? "#06B6D4" : "#F59E0B", `iFVG ${bull ? "▲" : "▼"}`);
   }
   out.segments.push(...bosSegs, ...out.segments.splice(0).slice(-p.msMax)); // keep the most recent structure lines
   // signal boxes
   for (const s of sigs.slice(-p.keep)) {
+    if (!p.boxes) break;
     let endI = null, hit = null; const target = s.entry + s.dir * s.risk * s.finalR;
     for (let j = s.i + 1; j < Math.min(n, s.i + 150); j++) { if (s.dir === 1 ? L(j) <= s.sl : H(j) >= s.sl) { endI = j; hit = "sl"; break; } if (s.dir === 1 ? H(j) >= target : L(j) <= target) { endI = j; hit = "tp"; break; } }
     const t1 = bars[s.i].time, t2 = endI != null ? bars[endI].time : null, col = s.dir === 1 ? "#22C55E" : "#EF4444";
@@ -506,14 +514,20 @@ export function ictSmc(bars, p) {
     const pd = prevDayAt(bars)(n - 1); if (pd) out.levels.push({ price: pd.h, color: "#fb7185", title: "PDH", style: 2 }, { price: pd.l, color: "#fb7185", title: "PDL", style: 2 });
     const wk = bucketKey(bars[n - 1].time, WEEK), prevW = bars.filter((b) => bucketKey(b.time, WEEK) === wk - WEEK); if (prevW.length) out.levels.push({ price: Math.max(...prevW.map((b) => b.high)), color: "#fbbf24", title: "PWH", style: 1 }, { price: Math.min(...prevW.map((b) => b.low)), color: "#fbbf24", title: "PWL", style: 1 });
   }
-  // psychological levels across the loaded range
+  // psychological (round-number) levels — same options as the TradingView inputs
   if (p.showPsy) {
-    const sl = bars.slice(-500), lo = Math.min(...sl.map((b) => b.low)), hi = Math.max(...sl.map((b) => b.high)), mid = p.psy * 2, maj = p.psy * 4; let cnt = 0;
-    const first = sl[0].time;
-    for (let v = Math.ceil(lo / p.psy) * p.psy; v <= hi && cnt < 80; v += p.psy) {
-      const isMaj = Math.abs(v % maj) < 1e-6 || Math.abs((v % maj) - maj) < 1e-6, isMid = !isMaj && (Math.abs(v % mid) < 1e-6 || Math.abs((v % mid) - mid) < 1e-6);
-      if (!isMaj && !isMid && hi - lo > p.psy * 40) continue;
-      out.segments.push({ t1: first, t2: null, price: v, color: isMaj ? "#A78BFA" : isMid ? "#A78BFA" : "#60A5FA", width: 1, style: isMaj ? 0 : 2, opacity: isMaj ? 0.7 : isMid ? 0.4 : 0.3, text: isMaj || isMid ? fmt(v) : "", left: false }); cnt++;
+    const sl = bars.slice(-p.psyLook), lo = Math.min(...sl.map((b) => b.low)), hi = Math.max(...sl.map((b) => b.high)), px = bars[n - 1].close, first = sl[0].time;
+    const base = p.psyMicroOn ? p.psyMicro : p.psy, isMul = (v, st) => Math.abs(v / st - Math.round(v / st)) < 1e-6;
+    const around = p.psyMode === 1, from = around ? px - p.psyCount * p.psy : lo - p.psy, to = around ? px + p.psyCount * p.psy : hi + p.psy, items = [];
+    for (let v = Math.ceil(from / base) * base; v <= to; v += base) {
+      const kind = isMul(v, p.psyMajor) ? "maj" : isMul(v, p.psyMid) ? "mid" : isMul(v, p.psy) ? "min" : "mic";
+      if ((kind === "maj" && !p.psyMajorOn) || (kind === "mid" && !p.psyMidOn) || (kind === "min" && !p.psyMinorOn) || (kind === "mic" && !p.psyMicroOn)) continue;
+      items.push({ v, kind });
+    }
+    items.sort((x, y) => Math.abs(x.v - px) - Math.abs(y.v - px));
+    for (const { v, kind } of items.slice(0, p.psyMaxLv)) {
+      const st = { maj: ["#A78BFA", 0, 0.8], mid: ["#A78BFA", 2, 0.5], min: ["#60A5FA", 2, 0.4], mic: ["#94A3B8", 2, 0.3] }[kind];
+      out.segments.push({ t1: first, t2: null, price: v, color: st[0], width: kind === "maj" ? 2 : 1, style: st[1], opacity: st[2], text: p.psyLbl ? fmt(v) : "", left: false });
     }
   }
   out.note = gold ? "Gold tuning on" : "Gold tuning off"; out.debug = dbg;
