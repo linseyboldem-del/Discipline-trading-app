@@ -8,6 +8,7 @@ import Checklist from "./pages/Checklist";
 import Journal from "./pages/Journal";
 import Coach from "./pages/Coach";
 import Settings from "./pages/Settings";
+import Terminal from "./pages/Terminal";
 
 export default function App() {
   const { session, loading } = useAuth();
@@ -31,6 +32,7 @@ export default function App() {
           <Route path="/journal" element={<Journal />} />
           <Route path="/coach" element={<Coach />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/terminal" element={<Terminal />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

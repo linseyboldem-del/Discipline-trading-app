@@ -1,0 +1,38 @@
+import { supabase } from "./supabaseClient";
+
+const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8787";
+
+async function call(path, options = {}) {
+  const { data: { session } } = await supabase.auth.getSession();
+  const token = session?.access_token;
+  const res = await fetch(`${BASE_URL}${path}`, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(body.error || `Request failed (${res.status})`);
+    err.reasons = body.reasons;
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+
+export const terminalApi = {
+  bootstrap: () => call("/api/terminal/bootstrap"),
+  quotes: () => call("/api/terminal/quotes"),
+  candles: (pair, timeframe, limit = 300) =>
+    call(`/api/terminal/candles?pair=${encodeURIComponent(pair)}&timeframe=${timeframe}&limit=${limit}`),
+  account: () => call("/api/terminal/account"),
+  positions: (status) => call(`/api/terminal/positions?status=${status}`),
+  placeOrder: (payload) => call("/api/terminal/orders", { method: "POST", body: JSON.stringify(payload) }),
+  modify: (id, patch) => call(`/api/terminal/positions/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  close: (id) => call(`/api/terminal/positions/${id}/close`, { method: "POST" }),
+  closeAll: () => call("/api/terminal/positions/close-all", { method: "POST" }),
+  cancel: (id) => call(`/api/terminal/orders/${id}`, { method: "DELETE" }),
+  signals: () => call("/api/scanner/signals?limit=50"),
+};

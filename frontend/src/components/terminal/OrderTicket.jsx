@@ -1,0 +1,142 @@
+import { useEffect, useMemo, useState } from "react";
+import { terminalApi } from "../../lib/terminalApi";
+import { entryFill, lotsForRisk, riskPerLot, fmtPrice, fmtMoney } from "../../lib/tradeMath";
+
+export default function OrderTicket({ pair, quote, spec, account, criteriaDone, requireChecklist, prefill, onPlaced, notify }) {
+  const [otype, setOtype] = useState("market");
+  const [side, setSide] = useState("long");
+  const [price, setPrice] = useState("");
+  const [unit, setUnit] = useState("price");
+  const [sl, setSl] = useState("");
+  const [tp, setTp] = useState("");
+  const [riskPct, setRiskPct] = useState("");
+  const [lotsInput, setLotsInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [blocked, setBlocked] = useState([]);
+
+  useEffect(() => { if (account && riskPct === "") setRiskPct(String(account.maxRiskPct)); }, [account]);
+  useEffect(() => { setSl(""); setTp(""); setPrice(""); setLotsInput(""); setBlocked([]); }, [pair]);
+  useEffect(() => {
+    if (!prefill || prefill.pair !== pair) return;
+    setSide(prefill.direction); setUnit("price"); setOtype(prefill.orderType);
+    setPrice(prefill.orderType === "market" ? "" : String(prefill.entry));
+    setSl(String(prefill.sl)); setTp(String(prefill.tp)); setLotsInput("");
+  }, [prefill]);
+
+  const point = spec.tick_size;
+  const long = side === "long";
+  const entry = otype === "market" ? (quote ? entryFill(side, quote) : NaN) : Number(price);
+
+  const toPrice = (val, isSl) => {
+    const n = Number(val);
+    if (val === "" || isNaN(n)) return null;
+    if (unit === "price") return n;
+    const dist = n * point;
+    return isSl ? (long ? entry - dist : entry + dist) : (long ? entry + dist : entry - dist);
+  };
+  const slP = toPrice(sl, true), tpP = toPrice(tp, false);
+
+  const calc = useMemo(() => {
+    if (!account || !(entry > 0) || slP == null || !(Math.abs(entry - slP) > 0)) return null;
+    const auto = lotsForRisk({ balance: account.balance, riskPct: Number(riskPct) || account.maxRiskPct, entry, sl: slP }, spec);
+    const lots = lotsInput !== "" && Number(lotsInput) > 0 ? Number(lotsInput) : auto;
+    const risk = lots * riskPerLot(entry, slP, spec);
+    const rr = tpP != null ? Math.abs(tpP - entry) / Math.abs(entry - slP) : null;
+    return { lots, risk, riskPct: (risk / account.balance) * 100, rr, auto };
+  }, [account, entry, slP, tpP, riskPct, lotsInput, spec]);
+
+  const problems = [];
+  if (account && !account.tradingAllowed) problems.push(...account.violations);
+  if (requireChecklist && !criteriaDone) problems.push("Tick every entry criterion in the Plan tab first");
+  if (calc) {
+    if (calc.riskPct > account.maxRiskPct + 1e-6) problems.push(`Risk ${calc.riskPct.toFixed(2)}% is above your ${account.maxRiskPct}% max`);
+    if (calc.rr == null) problems.push("Add a take profit");
+    else if (calc.rr + 1e-9 < account.minRR) problems.push(`R:R ${calc.rr.toFixed(2)} is below your ${account.minRR} minimum`);
+  }
+  const ready = !!calc && !!quote && !busy && problems.length === 0;
+
+  async function submit() {
+    const summary = `${long ? "BUY" : "SELL"} ${calc.lots} ${pair} (${otype}${otype === "market" ? "" : ` @ ${price}`})\nStop ${fmtPrice(slP, spec)}  Target ${fmtPrice(tpP, spec)}\nRisk ${fmtMoney(calc.risk)} (${calc.riskPct.toFixed(2)}%)  R:R ${calc.rr.toFixed(2)}\n\nPaper trade — no real money.`;
+    if (!window.confirm(summary)) return;
+    setBusy(true); setBlocked([]);
+    try {
+      await terminalApi.placeOrder({
+        pair, direction: side, orderType: otype, price: otype === "market" ? undefined : Number(price),
+        stopLoss: Number(slP.toFixed(spec.digits)), takeProfit: Number(tpP.toFixed(spec.digits)),
+        lots: calc.lots, checklistOk: criteriaDone, requireChecklist,
+      });
+      notify(`${long ? "Buy" : "Sell"} ${calc.lots} ${pair} placed`, "good");
+      setSl(""); setTp(""); setLotsInput("");
+      onPlaced();
+    } catch (e) {
+      setBlocked(e.reasons?.length ? e.reasons : [e.message]);
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="tm-ticket">
+      <div className="tm-seg">
+        {["market", "limit", "stop"].map((t) => (
+          <button key={t} className={otype === t ? "on" : ""} onClick={() => setOtype(t)}>{t[0].toUpperCase() + t.slice(1)}</button>
+        ))}
+      </div>
+
+      <div className="tm-sides">
+        <button className={`buy ${long ? "on" : ""}`} onClick={() => setSide("long")}>
+          <small>BUY</small><b>{quote ? fmtPrice(quote.ask, spec) : "—"}</b>
+        </button>
+        <button className={`sell ${!long ? "on" : ""}`} onClick={() => setSide("short")}>
+          <small>SELL</small><b>{quote ? fmtPrice(quote.bid, spec) : "—"}</b>
+        </button>
+      </div>
+
+      {otype !== "market" && (
+        <label className="tm-field"><span>{long ? "Buy" : "Sell"} {otype} price</span>
+          <input type="number" step={spec.tick_size} value={price} onChange={(e) => setPrice(e.target.value)} placeholder="Entry price" />
+        </label>
+      )}
+
+      <div className="tm-row between">
+        <span className="tm-label">Levels in</span>
+        <div className="tm-seg small">
+          <button className={unit === "price" ? "on" : ""} onClick={() => setUnit("price")}>Price</button>
+          <button className={unit === "points" ? "on" : ""} onClick={() => setUnit("points")}>Points</button>
+        </div>
+      </div>
+
+      <label className="tm-field"><span>Stop loss <em>(required)</em></span>
+        <input type="number" step={unit === "price" ? spec.tick_size : 1} value={sl} onChange={(e) => setSl(e.target.value)} placeholder={unit === "price" ? "Stop price" : "Points from entry"} />
+      </label>
+      <label className="tm-field"><span>Take profit</span>
+        <input type="number" step={unit === "price" ? spec.tick_size : 1} value={tp} onChange={(e) => setTp(e.target.value)} placeholder={unit === "price" ? "Target price" : "Points from entry"} />
+      </label>
+
+      <div className="tm-two">
+        <label className="tm-field"><span>Risk per trade %</span>
+          <input type="number" step="0.1" value={riskPct} onChange={(e) => { setRiskPct(e.target.value); setLotsInput(""); }} />
+        </label>
+        <label className="tm-field"><span>Lots {calc && lotsInput === "" ? "(auto)" : ""}</span>
+          <input type="number" step={spec.volume_step} value={lotsInput !== "" ? lotsInput : calc ? calc.auto : ""} onChange={(e) => setLotsInput(e.target.value)} />
+        </label>
+      </div>
+
+      <div className="tm-calc">
+        <div><span>Risk</span><b>{calc ? `${fmtMoney(calc.risk)} · ${calc.riskPct.toFixed(2)}%` : "—"}</b></div>
+        <div><span>Reward : Risk</span><b>{calc?.rr != null ? calc.rr.toFixed(2) : "—"}</b></div>
+        <div><span>Entry</span><b>{isNaN(entry) ? "—" : fmtPrice(entry, spec)}</b></div>
+      </div>
+
+      {[...problems, ...blocked.filter((b) => !problems.includes(b))].length > 0 && calc && (
+        <ul className="tm-problems">
+          {[...new Set([...problems, ...blocked])].map((p) => <li key={p}>{p}</li>)}
+        </ul>
+      )}
+      {!calc && blocked.length > 0 && <ul className="tm-problems">{blocked.map((p) => <li key={p}>{p}</li>)}</ul>}
+
+      <button className={`tm-place ${long ? "buy" : "sell"}`} disabled={!ready} onClick={submit}>
+        {busy ? "Placing…" : `Place ${long ? "BUY" : "SELL"} ${otype === "market" ? "order" : otype}`}
+      </button>
+      <p className="tm-hint">Paper trading: fills at your live broker bid/ask. Nothing is sent to MT5.</p>
+    </div>
+  );
+}

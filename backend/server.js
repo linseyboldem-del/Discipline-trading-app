@@ -10,10 +10,11 @@ const analyticsRoute = require("./routes/analytics");
 const ingestRoute = require("./routes/ingest");
 const scannerRoute = require("./routes/scanner");
 const { startScheduler } = require("./lib/scheduler");
+const { mountTerminal } = require("./routes/terminal");
 
 const app = express();
 app.use(cors({ origin: process.env.FRONTEND_ORIGIN || "*" }));
-app.use(express.json());
+app.use(express.json({ limit: "5mb" }));
 
 app.get("/health", (req, res) => res.json({ ok: true }));
 
@@ -25,6 +26,9 @@ app.use("/api/checklist", requireAuth, checklistRoute);
 app.use("/api/coach", requireAuth, coachRoute);
 app.use("/api/analytics", requireAuth, analyticsRoute);
 app.use("/api/scanner", requireAuth, scannerRoute);
+
+// Terminal: live charts + paper trading
+mountTerminal(app, { requireAuth, requireScannerKey });
 
 const PORT = process.env.PORT || 8787;
 app.listen(PORT, () => {

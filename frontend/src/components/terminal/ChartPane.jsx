@@ -1,0 +1,222 @@
+import { useEffect, useRef } from "react";
+import { createChart, CrosshairMode, LineStyle } from "lightweight-charts";
+import { terminalApi } from "../../lib/terminalApi";
+import { pnlFor, exitFill, fmtPrice, snapToTick } from "../../lib/tradeMath";
+
+const toBar = (c) => ({
+  time: Math.floor(new Date(c.candle_time).getTime() / 1000),
+  open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close),
+});
+
+const THEME = {
+  bg: "#0d1017", text: "#8b93a3", grid: "#1a1f2b", border: "#262c3a",
+  up: "#26a69a", down: "#ef5350", buy: "#2f9e5b", sell: "#d9534f", pending: "#d6a53a", signal: "#6ea8fe",
+};
+
+export default function ChartPane({ pair, timeframe, quote, spec, positions = [], signal, interactive = false, compact = false, onModify, onError }) {
+  const boxRef = useRef(null);
+  const chartRef = useRef(null);
+  const seriesRef = useRef(null);
+  const lastBarRef = useRef(null);
+  const linesRef = useRef(new Map()); // key -> { line, drag }
+  const dragRef = useRef(null);
+  const latest = useRef({});
+  latest.current = { positions, signal, quote, spec, onModify, onError, pair, timeframe };
+
+  // ---- create chart once -------------------------------------------------
+  useEffect(() => {
+    const el = boxRef.current;
+    const chart = createChart(el, {
+      autoSize: true,
+      layout: { background: { color: THEME.bg }, textColor: THEME.text, fontSize: compact ? 10 : 12 },
+      grid: { vertLines: { color: THEME.grid }, horzLines: { color: THEME.grid } },
+      crosshair: { mode: CrosshairMode.Normal },
+      rightPriceScale: { borderColor: THEME.border, scaleMargins: { top: 0.1, bottom: 0.1 } },
+      timeScale: { borderColor: THEME.border, timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      handleScroll: !compact ? true : false,
+      handleScale: !compact ? true : false,
+    });
+    const series = chart.addCandlestickSeries({
+      upColor: THEME.up, downColor: THEME.down, wickUpColor: THEME.up, wickDownColor: THEME.down, borderVisible: false,
+      priceLineVisible: true,
+      // keep SL / TP / pending levels on screen (unless they are absurdly far from price)
+      autoscaleInfoProvider: (original) => {
+        const res = original();
+        if (!res) return res;
+        let { minValue, maxValue } = res.priceRange;
+        const span = Math.max(maxValue - minValue, 1e-9);
+        for (const v of linesRef.current.values()) {
+          if (Math.abs(v.price - (minValue + maxValue) / 2) < span * 3) {
+            minValue = Math.min(minValue, v.price);
+            maxValue = Math.max(maxValue, v.price);
+          }
+        }
+        return { ...res, priceRange: { minValue, maxValue } };
+      },
+    });
+    chartRef.current = chart;
+    seriesRef.current = series;
+    return () => { chart.remove(); chartRef.current = null; seriesRef.current = null; linesRef.current.clear(); };
+  }, [compact]);
+
+  // ---- price precision per instrument (EURUSD needs 5 decimals, indices 1, ...) ----
+  useEffect(() => {
+    seriesRef.current?.applyOptions({ priceFormat: { type: "price", precision: spec.digits, minMove: spec.tick_size } });
+  }, [spec.digits, spec.tick_size, pair]);
+
+  // ---- load history on pair/timeframe change, then poll the newest bars ---
+  useEffect(() => {
+    let alive = true;
+    const series = seriesRef.current, chart = chartRef.current;
+    if (!series) return;
+    series.setData([]);
+    lastBarRef.current = null;
+
+    (async () => {
+      try {
+        const { candles } = await terminalApi.candles(pair, timeframe, compact ? 120 : 600);
+        if (!alive) return;
+        const bars = candles.map(toBar).filter((b) => b.time);
+        series.setData(bars);
+        lastBarRef.current = bars[bars.length - 1] || null;
+        if (bars.length) chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - (compact ? 60 : 130)), to: bars.length + 6 });
+      } catch (e) { latest.current.onError?.(e); }
+    })();
+
+    const t = setInterval(async () => {
+      try {
+        const { candles } = await terminalApi.candles(pair, timeframe, 3);
+        if (!alive) return;
+        for (const c of candles.map(toBar)) {
+          if (lastBarRef.current && c.time < lastBarRef.current.time) continue;
+          series.update(c);
+          lastBarRef.current = c;
+        }
+      } catch { /* transient; next poll retries */ }
+    }, compact ? 15000 : 5000);
+    return () => { alive = false; clearInterval(t); };
+  }, [pair, timeframe, compact]);
+
+  // ---- tick: move the forming candle with the live bid -------------------
+  useEffect(() => {
+    const last = lastBarRef.current, series = seriesRef.current;
+    if (!quote || !last || !series) return;
+    const bar = { ...last, high: Math.max(last.high, quote.bid), low: Math.min(last.low, quote.bid), close: quote.bid };
+    series.update(bar);
+    lastBarRef.current = bar;
+  }, [quote?.bid]);
+
+  // ---- price lines: positions, pending orders, scanner signal ------------
+  function desiredLines() {
+    const { positions, signal, quote, spec } = latest.current;
+    const out = [];
+    for (const p of positions) {
+      const long = p.direction === "long";
+      const lots = Number(p.lots), entry = Number(p.entry_price);
+      const side = long ? "BUY" : "SELL";
+      if (p.status === "open") {
+        const pnl = quote ? pnlFor(p.direction, entry, exitFill(p.direction, quote), lots, spec) : 0;
+        out.push({ key: `en:${p.id}`, price: entry, color: pnl >= 0 ? THEME.buy : THEME.sell, style: LineStyle.Solid, width: 2, title: `${side} ${lots}  ${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}` });
+      } else {
+        out.push({ key: `en:${p.id}`, price: entry, color: THEME.pending, style: LineStyle.Solid, width: 1, title: `${side} ${p.order_type.toUpperCase()} ${lots}` });
+      }
+      if (p.stop_loss != null) {
+        const pnl = pnlFor(p.direction, entry, Number(p.stop_loss), lots, spec);
+        out.push({ key: `sl:${p.id}`, price: Number(p.stop_loss), color: THEME.sell, style: LineStyle.Dashed, width: 1, title: `SL ${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}`, drag: { id: p.id, field: "stopLoss" } });
+      }
+      if (p.take_profit != null) {
+        const pnl = pnlFor(p.direction, entry, Number(p.take_profit), lots, spec);
+        out.push({ key: `tp:${p.id}`, price: Number(p.take_profit), color: THEME.buy, style: LineStyle.Dashed, width: 1, title: `TP +$${Math.abs(pnl).toFixed(2)}`, drag: { id: p.id, field: "takeProfit" } });
+      }
+    }
+    if (signal && !compact) {
+      const tag = `SIG ${signal.grade}`;
+      if (signal.entry != null) out.push({ key: "sg:en", price: Number(signal.entry), color: THEME.signal, style: LineStyle.Dotted, width: 1, title: `${tag} entry` });
+      if (signal.stop_loss != null) out.push({ key: "sg:sl", price: Number(signal.stop_loss), color: THEME.signal, style: LineStyle.Dotted, width: 1, title: `${tag} stop` });
+      if (signal.take_profit != null) out.push({ key: "sg:tp", price: Number(signal.take_profit), color: THEME.signal, style: LineStyle.Dotted, width: 1, title: `${tag} target` });
+    }
+    return out;
+  }
+
+  function syncLines() {
+    const series = seriesRef.current;
+    if (!series) return;
+    const want = desiredLines();
+    const keep = new Set(want.map((w) => w.key));
+    for (const [k, v] of linesRef.current) {
+      if (!keep.has(k)) { series.removePriceLine(v.line); linesRef.current.delete(k); }
+    }
+    for (const w of want) {
+      if (dragRef.current?.key === w.key) continue; // don't fight the user's hand
+      const opts = { price: w.price, color: w.color, lineWidth: w.width, lineStyle: w.style, axisLabelVisible: true, title: w.title };
+      const cur = linesRef.current.get(w.key);
+      if (cur) { cur.line.applyOptions(opts); cur.drag = w.drag; cur.price = w.price; }
+      else linesRef.current.set(w.key, { line: series.createPriceLine(opts), drag: w.drag, price: w.price });
+    }
+  }
+  const sig = JSON.stringify([positions.map((p) => [p.id, p.status, p.entry_price, p.stop_loss, p.take_profit, p.lots]), signal?.id]);
+  useEffect(syncLines, [sig, quote?.bid, quote?.ask, spec?.tick_size, spec?.tick_value, compact]);
+
+  // ---- drag SL/TP lines --------------------------------------------------
+  useEffect(() => {
+    if (!interactive) return;
+    const el = boxRef.current;
+    const yOf = (e) => e.clientY - el.getBoundingClientRect().top;
+    const nearest = (y) => {
+      const series = seriesRef.current;
+      let best = null;
+      for (const [key, v] of linesRef.current) {
+        if (!v.drag) continue;
+        const cy = series.priceToCoordinate(v.price);
+        if (cy == null) continue;
+        const d = Math.abs(cy - y);
+        if (d <= 7 && (!best || d < best.d)) best = { key, v, d };
+      }
+      return best;
+    };
+    const setNav = (on) => chartRef.current?.applyOptions({ handleScroll: on, handleScale: on });
+
+    const down = (e) => {
+      if (e.button !== 0) return;
+      const hit = nearest(yOf(e));
+      if (!hit) return;
+      dragRef.current = { key: hit.key, v: hit.v, startPrice: hit.v.price };
+      setNav(false);
+      e.stopPropagation();
+    };
+    const move = (e) => {
+      const d = dragRef.current;
+      if (!d) { el.style.cursor = nearest(yOf(e)) ? "ns-resize" : ""; return; }
+      const raw = seriesRef.current.coordinateToPrice(yOf(e));
+      if (raw == null) return;
+      const price = snapToTick(raw, latest.current.spec);
+      d.v.price = price;
+      d.v.line.applyOptions({ price });
+    };
+    const up = async () => {
+      const d = dragRef.current;
+      if (!d) return;
+      dragRef.current = null;
+      setNav(true);
+      const { onModify, spec, onError } = latest.current;
+      if (Math.abs(d.v.price - d.startPrice) < spec.tick_size / 2) return;
+      try {
+        await onModify(d.v.drag.id, { [d.v.drag.field]: Number(d.v.price.toFixed(spec.digits)) });
+      } catch (e) {
+        onError?.(e);
+        d.v.price = d.startPrice;
+        syncLines(); // snap back to the server's values
+      }
+    };
+    el.addEventListener("mousedown", down, true);
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => {
+      el.removeEventListener("mousedown", down, true);
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+  }, [interactive]);
+
+  return <div ref={boxRef} className="tm-chart" data-testid={`chart-${pair}`} title={interactive ? "Drag the dashed SL / TP lines to move them" : undefined} />;
+}

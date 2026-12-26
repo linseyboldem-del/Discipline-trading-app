@@ -5,6 +5,7 @@ import { useTheme } from "../lib/ThemeContext";
 
 const links = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
+  { to: "/terminal", label: "Terminal", icon: Zap },
   { to: "/signals", label: "Signals", icon: Zap },
   { to: "/checklist", label: "Pre-Trade Check", icon: ShieldCheck },
   { to: "/journal", label: "Journal", icon: BookOpen },
