@@ -28,22 +28,30 @@ async function sendTelegramMessage(chatId, text) {
   return { ok: true };
 }
 
-function formatSignalMessage(signal) {
-  const dir = signal.direction === "bullish" ? "LONG" : "SHORT";
+const esc = (t) => String(t).replace(/[_*`\[]/g, " ");
+function formatSignalMessage(sig) {
+  const long = sig.direction === "bullish", p = sig.plan || {};
   const lines = [
-    `*Grade ${signal.grade} Setup — ${signal.pair}*`,
-    `${dir} · model: ${signal.model} · session: ${signal.session}`,
-    `Entry: ${signal.entry}`,
-    signal.stopLoss ? `SL: ${signal.stopLoss.toFixed(2)}` : null,
-    signal.takeProfit ? `TP: ${signal.takeProfit.toFixed(2)}` : null,
-    signal.plannedRR ? `R:R: ${signal.plannedRR}` : null,
+    `*${long ? "BUY" : "SELL"} LIMIT · ${sig.pair} · Grade ${sig.grade}* (score ${sig.reasoning?.score ?? "?"}/11)`,
+    `Zone: ${p.zone?.[0]}–${p.zone?.[1]} (${esc(p.zoneType || "")})`,
+    `Entry (limit): *${sig.entry}*`,
+    `Stop loss: *${sig.stopLoss}*  (${p.riskATR} ATR risk)`,
+    p.tp1 ? `TP1: ${p.tp1.price} (1R)` : null,
+    p.tp2 ? `TP2: ${p.tp2.price} (${p.tp2.rr}R · ${esc(p.tp2.basis)})` : null,
+    p.tp3 ? `TP3: ${p.tp3.price} (${p.tp3.rr}R · ${esc(p.tp3.basis)})` : null,
     "",
-    "Confluences:",
-    ...signal.confluences.map((c) => `• ${c}`),
-    "",
-    "_Heuristic detection — run this through your own pre-trade checklist before acting._",
-  ].filter(Boolean);
+    `Why: ${esc((sig.confluences || []).slice(0, 5).join(" · "))}`,
+    `Session: ${esc(sig.session)} · HTF: ${esc(sig.htfBias)}`,
+    sig.state === "active" ? "_Price is already inside the zone — entry is live._" : "_Pending: wait for price to retrace into the zone. Cancel if it closes through the zone first._",
+    `_Plan expires after ${p.validBars} candles._`,
+  ].filter((x) => x !== null);
   return lines.join("\n");
 }
+function formatFillMessage(sig, plan) {
+  return `*ENTRY FILLED · ${sig.pair} ${sig.direction === "long" ? "BUY" : "SELL"}* (Grade ${sig.grade})\nPrice reached ${sig.entry}. SL ${sig.stop_loss} · TP1 ${plan.tp1?.price} · TP2 ${plan.tp2?.price}`;
+}
+function formatOutcomeMessage(sig, lc) {
+  return `*RESULT · ${sig.pair}* ${esc(lc.state.toUpperCase())}  ${lc.resultR >= 0 ? "+" : ""}${lc.resultR}R`;
+}
 
-module.exports = { sendTelegramMessage, formatSignalMessage };
+module.exports = { sendTelegramMessage, formatSignalMessage, formatFillMessage, formatOutcomeMessage };

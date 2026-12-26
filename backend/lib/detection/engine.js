@@ -1,0 +1,224 @@
+// Signal engine v2 — ONE explicit model, every step testable:
+//
+//   1. BIAS      D1 + H4 structure and EMA50. Trades against the Daily trend are rejected.
+//   2. SWEEP     price takes resting liquidity (equal highs/lows, swing, previous-day high/low) and CLOSES back.
+//   3. MSS       within a few candles a close beyond the last internal swing, with displacement.
+//   4. ZONE      the Fair Value Gap / Order Block that the displacement left behind (overlap = "unicorn").
+//   5. PLAN      LIMIT entry at the middle of the zone. SL beyond the sweep wick + ATR buffer.
+//                TP1 = 1R, TP2 = next liquidity pool at >= minRR (or fixed 3R in open air), TP3 = runner.
+//   6. GATES     stop too tight/wide, no room to the target, zone already used, plan too old.
+//   7. GRADE     points for each independent confluence (max 11): A >= 9, B 7-8, C 5-6, below 5 = no signal.
+//
+// Only CLOSED candles are used (the newest candle in the database may still be forming, so it is dropped).
+const { getSessionFromServerTime } = require("./killzone");
+
+const TF_SEC = { M5: 300, M15: 900, H1: 3600, H4: 14400, D1: 86400 };
+const tms = (t) => (typeof t === "number" ? (t < 1e12 ? t * 1000 : t) : Date.parse(t));
+const tidy = (n) => (n == null || !isFinite(n) ? n : Number(Number(n).toPrecision(7)));
+const KILL = ["london", "ny_am", "ny_pm"];
+
+function atrSeries(c, n = 14) {
+  const out = new Array(c.length).fill(null); let prev = null;
+  for (let i = 1; i < c.length; i++) {
+    const tr = Math.max(c[i].high - c[i].low, Math.abs(c[i].high - c[i - 1].close), Math.abs(c[i].low - c[i - 1].close));
+    if (i < n) { prev = (prev ?? 0) + tr; if (i === n - 1) { prev /= n; out[i] = prev; } } else { prev = (prev * (n - 1) + tr) / n; out[i] = prev; }
+  }
+  return out;
+}
+function emaLast(vals, n) { if (vals.length < n) return null; const k = 2 / (n + 1); let e = vals.slice(0, n).reduce((a, b) => a + b, 0) / n; for (let i = n; i < vals.length; i++) e = vals[i] * k + e * (1 - k); return e; }
+// confirmed pivots: candle i is a pivot when it is the extreme of the k candles on each side
+function pivots(c, k) {
+  const hi = [], lo = [];
+  for (let i = k; i < c.length - k; i++) {
+    let h = true, l = true;
+    for (let j = i - k; j <= i + k; j++) { if (j === i) continue; if (c[j].high > c[i].high || (j < i && c[j].high === c[i].high)) h = false; if (c[j].low < c[i].low || (j < i && c[j].low === c[i].low)) l = false; }
+    if (h) hi.push({ i, price: c[i].high }); if (l) lo.push({ i, price: c[i].low });
+  }
+  return { hi, lo };
+}
+function structure(c, k) {
+  const p = pivots(c, k), H = p.hi.slice(-2), L = p.lo.slice(-2);
+  if (H.length < 2 || L.length < 2) return "ranging";
+  if (H[1].price > H[0].price && L[1].price > L[0].price) return "bullish";
+  if (H[1].price < H[0].price && L[1].price < L[0].price) return "bearish";
+  return "ranging";
+}
+// +1 / -1 / 0: structure and the 50 EMA must agree, otherwise the timeframe is "mixed" and gives no bias
+function biasOf(c, k) {
+  if (!c || c.length < 30) return { dir: 0, structure: "unknown", ema: null, note: "not enough candles" };
+  const st = structure(c, k), e = emaLast(c.map((x) => x.close), 50), close = c[c.length - 1].close, emaDir = e == null ? 0 : close > e ? 1 : -1;
+  const stDir = st === "bullish" ? 1 : st === "bearish" ? -1 : 0;
+  const dir = stDir !== 0 && stDir === emaDir ? stDir : 0;
+  return { dir, structure: st, ema: e, emaDir, note: `${st} structure, close ${emaDir > 0 ? "above" : emaDir < 0 ? "below" : "at"} EMA50` };
+}
+
+// every liquidity pool on the entry timeframe: swing highs/lows, equal highs/lows, previous-day high/low
+function buildPools(c, atr, d1) {
+  const p = pivots(c, 3), pools = [], tol = atr * 0.12;
+  const add = (side, price, kind, i) => pools.push({ side, price, kind, i });
+  for (const h of p.hi) add("buy", h.price, "swing", h.i);
+  for (const l of p.lo) add("sell", l.price, "swing", l.i);
+  for (const [arr, side] of [[p.hi, "buy"], [p.lo, "sell"]]) for (let a = 0; a < arr.length; a++) for (let b = a + 1; b < arr.length; b++) if (Math.abs(arr[a].price - arr[b].price) <= tol && arr[b].i - arr[a].i >= 3) { const pr = side === "buy" ? Math.max(arr[a].price, arr[b].price) : Math.min(arr[a].price, arr[b].price); add(side, pr, "equal", arr[b].i); }
+  if (d1 && d1.length >= 2) { const y = d1[d1.length - 1]; add("buy", y.high, "pdh", -1); add("sell", y.low, "pdl", -1); }
+  return pools;
+}
+const unbrokenSince = (c, from, to, price, side) => { for (let j = from; j <= to; j++) if (side === "buy" ? c[j].close > price : c[j].close < price) return false; return true; };
+
+function findFvgs(c, from, to, dir, atr) { // dir -1 bearish gap (short setups), +1 bullish gap
+  const out = [];
+  for (let i = Math.max(from, 1); i <= Math.min(to, c.length - 2); i++) {
+    const a = c[i - 1], b = c[i + 1];
+    if (dir === -1 && a.low > b.high && a.low - b.high >= atr * 0.1) out.push({ kind: "fvg", lo: b.high, hi: a.low, i });
+    if (dir === 1 && a.high < b.low && b.low - a.high >= atr * 0.1) out.push({ kind: "fvg", lo: a.high, hi: b.low, i });
+  }
+  return out;
+}
+function findOb(c, ext, dir) { // last candle of the opposite colour at the start of the displacement leg
+  for (let j = ext; j >= Math.max(0, ext - 5); j--) {
+    const x = c[j]; if (dir === -1 && x.close > x.open) return { kind: "ob", lo: x.low, hi: x.high, i: j }; if (dir === 1 && x.close < x.open) return { kind: "ob", lo: x.low, hi: x.high, i: j };
+  }
+  return null;
+}
+
+// Try to build one complete setup for `dir` (-1 = short after a buy-side sweep, +1 = long after a sell-side sweep)
+function buildSetups(ctx, dir) {
+  const { c, atr, pools, n, o } = ctx, last = n - 1, A = atr[last], res = [];
+  const sweptSide = dir === -1 ? "buy" : "sell";
+  for (const pool of pools) {
+    if (pool.side !== sweptSide) continue;
+    for (let j = last - 1; j >= Math.max(last - o.sweepWin, 6); j--) {
+      if (pool.i >= 0 && pool.i > j - 3) continue;
+      const wick = dir === -1 ? c[j].high > pool.price : c[j].low < pool.price; if (!wick) continue;
+      if (pool.i >= 0 && !unbrokenSince(c, pool.i + 1, j - 1, pool.price, pool.side)) continue; // liquidity was already taken before
+      let r = -1; for (let q = j; q <= Math.min(j + o.reclaim - 1, last); q++) if (dir === -1 ? c[q].close < pool.price : c[q].close > pool.price) { r = q; break; }
+      if (r < 0) continue;
+      let ext = j, extPx = dir === -1 ? c[j].high : c[j].low; for (let q = j; q <= r; q++) { const v = dir === -1 ? c[q].high : c[q].low; if (dir === -1 ? v > extPx : v < extPx) { extPx = v; ext = q; } }
+      // MSS: close beyond the last internal swing that formed before the sweep extreme
+      const piv = pivots(c.slice(0, ext + 1), 2), ref = (dir === -1 ? piv.lo : piv.hi).filter((x) => x.i < ext && x.i >= ext - 30).slice(-1)[0]; if (!ref) continue;
+      let m = -1; for (let q = ext + 1; q <= Math.min(ext + o.mssMax, last); q++) { if (dir === -1 ? c[q].high > extPx : c[q].low < extPx) { break; } if (dir === -1 ? c[q].close < ref.price : c[q].close > ref.price) { m = q; break; } }
+      if (m < 0) continue;
+      let big = 0, strong = false; for (let q = ext + 1; q <= m; q++) { const rg = c[q].high - c[q].low, bd = Math.abs(c[q].close - c[q].open); if (rg > big) big = rg; if (bd >= A * 0.9 && (dir === -1 ? c[q].close < c[q].open : c[q].close > c[q].open)) strong = true; }
+      const disp = strong || big >= A * 1.3;
+      // zone left by the displacement
+      const fvgs = findFvgs(c, ext, m + 1, dir, A).filter((g) => (dir === -1 ? c.slice(g.i + 2).every((x) => x.close <= g.hi) : c.slice(g.i + 2).every((x) => x.close >= g.lo)));
+      const fvg = fvgs.sort((a, b) => b.hi - b.lo - (a.hi - a.lo))[0] || null, ob = findOb(c, ext, dir);
+      if (!fvg && !ob) continue;
+      if (!fvg && !disp) continue; // an order block alone needs a strong displacement
+      let zone, unicorn = false;
+      if (fvg && ob && fvg.lo <= ob.hi && ob.lo <= fvg.hi && Math.min(fvg.hi, ob.hi) - Math.max(fvg.lo, ob.lo) >= A * 0.1) { zone = { lo: Math.max(fvg.lo, ob.lo), hi: Math.min(fvg.hi, ob.hi), type: "FVG + OB overlap" }; unicorn = true; }
+      else if (fvg) zone = { lo: fvg.lo, hi: fvg.hi, type: "Fair Value Gap" }; else zone = { lo: ob.lo, hi: ob.hi, type: "Order Block" };
+      if (zone.hi - zone.lo > A * 2.5) zone = dir === -1 ? { ...zone, hi: zone.lo + A * 2.5 } : { ...zone, lo: zone.hi - A * 2.5 }; // oversized zone: keep the part nearest price
+      const entry = (zone.lo + zone.hi) / 2;
+      // plan levels
+      const buf = Math.max(A * o.slBuf, 0), slRaw = dir === -1 ? Math.max(extPx, zone.hi) + buf : Math.min(extPx, zone.lo) - buf;
+      let risk = Math.abs(slRaw - entry), sl = slRaw;
+      if (risk < A * o.minRisk) { risk = A * o.minRisk; sl = entry - dir * risk; }
+      if (risk > A * o.maxRisk) { res.push({ rejected: `stop too wide (${(risk / A).toFixed(1)} ATR)` }); continue; }
+      if (entry === c[last].close) continue;
+      // has price already been through the plan since the MSS?
+      let fillIdx = -1, dead = null;
+      for (let q = m + 1; q <= last; q++) {
+        const hitSL = dir === -1 ? c[q].high >= sl : c[q].low <= sl;
+        if (fillIdx < 0) { if (hitSL) { dead = "stop level hit before the entry filled"; break; } if (dir === -1 ? c[q].close > zone.hi + A * 0.05 : c[q].close < zone.lo - A * 0.05) { dead = "closed through the zone before filling"; break; } if (dir === -1 ? c[q].high >= entry : c[q].low <= entry) fillIdx = q; }
+        if (fillIdx >= 0) { if (hitSL) { dead = "stopped out after the fill"; break; } if (dir === -1 ? c[q].low <= entry - risk : c[q].high >= entry + risk) { dead = "TP1 already reached — setup used"; break; } }
+      }
+      if (dead) { res.push({ rejected: dead }); continue; }
+      if (last - m > o.validBars) { res.push({ rejected: "plan is too old" }); continue; }
+      const state = fillIdx >= 0 ? (last - fillIdx <= 3 ? "active" : null) : "pending";
+      if (!state) { res.push({ rejected: "filled earlier and running — not a new entry" }); continue; }
+      if (state === "pending" && Math.abs(entry - c[last].close) > A * o.maxAway) { res.push({ rejected: "price is too far from the entry zone" }); continue; }
+      res.push({ dir, pool, sweepIdx: ext, reclaimIdx: r, extPx, ref, mssIdx: m, disp, zone, unicorn, fvg: !!fvg, ob: !!ob, entry, sl, risk, state, fillIdx });
+    }
+  }
+  return res;
+}
+
+// next liquidity beyond the entry in the trade direction → TP2 / TP3
+function targets(ctx, s) {
+  const { c, atr, n, o, h4, d1 } = ctx, A = atr[n - 1], dir = s.dir, side = dir === -1 ? "sell" : "buy", out = [];
+  const consider = (price, kind) => { const rr = (dir === -1 ? s.entry - price : price - s.entry) / s.risk; if (rr > 0.3) out.push({ price, kind, rr }); };
+  for (const p of ctx.pools) if (p.side === side && p.i !== s.pool.i) { if (p.i >= 0 && !unbrokenSince(c, p.i + 1, n - 1, p.price, side)) continue; consider(p.price, p.kind === "pdh" || p.kind === "pdl" ? p.kind.toUpperCase() : p.kind === "equal" ? "equal " + (dir === -1 ? "lows" : "highs") : "swing " + (dir === -1 ? "low" : "high")); }
+  if (h4 && h4.length > 20) { const p4 = pivots(h4.slice(-80), 2); for (const x of (dir === -1 ? p4.lo : p4.hi)) { const sub = h4.slice(-80), later = sub.slice(x.i + 1); if (later.every((b) => (dir === -1 ? b.close > x.price : b.close < x.price))) consider(x.price, "H4 swing " + (dir === -1 ? "low" : "high")); } }
+  if (d1 && d1.length > 5) { const w = d1.slice(-10); consider(dir === -1 ? Math.min(...w.map((b) => b.low)) : Math.max(...w.map((b) => b.high)), "10-day " + (dir === -1 ? "low" : "high")); }
+  out.sort((a, b) => a.rr - b.rr);
+  const dedup = []; for (const t of out) if (!dedup.some((u) => Math.abs(u.price - t.price) < A * 0.2)) dedup.push(t);
+  const tp1 = { price: s.entry + (dir === -1 ? -s.risk : s.risk) * o.tp1R, rr: o.tp1R, kind: "fixed 1R" };
+  const nearBlock = dedup.find((t) => t.rr >= 0.8 && t.rr < o.minRR);
+  const far = dedup.filter((t) => t.rr >= o.minRR && t.rr <= o.maxRR);
+  let tp2, tp3 = null, note = "";
+  if (far.length) { tp2 = far[0]; tp3 = far.find((t) => t.rr >= Math.max(tp2.rr + 0.75, 3)) || null; note = nearBlock ? `a closer pool at ${nearBlock.rr.toFixed(1)}R is an obstacle but the plan runs beyond it` : ""; }
+  else if (!dedup.some((t) => t.rr >= 0.8 && t.rr < o.minRR)) { const rr = o.openAirR; tp2 = { price: s.entry + (dir === -1 ? -s.risk : s.risk) * rr, rr, kind: `fixed ${rr}R (no liquidity within ${o.maxRR}R)` }; }
+  else return { rejected: `the nearest liquidity target is only ${dedup.find((t) => t.rr >= 0.8).rr.toFixed(1)}R away (min ${o.minRR}R)` };
+  return { tp1, tp2, tp3, note };
+}
+
+function gradeOf(ctx, s, tg, biasInfo) {
+  const { c } = ctx, pts = [], why = []; let score = 0;
+  const add = (p, t) => { score += p; pts.push(`+${p} ${t}`); };
+  add(1, `${s.dir === -1 ? "Buy-side" : "Sell-side"} liquidity sweep (${s.pool.kind === "equal" ? "equal " + (s.dir === -1 ? "highs" : "lows") : s.pool.kind === "pdh" ? "previous-day high" : s.pool.kind === "pdl" ? "previous-day low" : "swing " + (s.dir === -1 ? "high" : "low")})`);
+  if (s.pool.kind !== "swing") add(1, "sweep of a high-significance pool");
+  add(s.disp ? 2 : 1, s.disp ? "market-structure shift with strong displacement" : "market-structure shift (weak displacement)");
+  if (s.unicorn) add(2, "FVG and order block overlap (unicorn zone)"); else add(1, `${s.zone.type} left by the displacement`);
+  if (biasInfo.d1 === s.dir) add(2, "Daily trend agrees"); if (biasInfo.h4 === s.dir) add(1, "H4 trend agrees");
+  if (biasInfo.discount) add(1, s.dir === 1 ? "entry in the discount half of the H4 range" : "entry in the premium half of the H4 range");
+  const sess = getSessionFromServerTime(new Date(tms(c[s.mssIdx].time)));
+  if (KILL.includes(sess)) add(1, `structure shift inside the ${sess.replace("_", " ").toUpperCase()} kill zone`);
+  if (tg.tp2.rr >= 3) add(1, `target ${tg.tp2.rr.toFixed(1)}R away`);
+  const grade = score >= 9 ? "A" : score >= 7 ? "B" : score >= 5 ? "C" : null;
+  return { score, grade, pts, session: sess };
+}
+
+function analyze(pair, tf, opts = {}) {
+  const o = { sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, ...opts };
+  const entryKey = tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey];
+  if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
+  const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
+  if (!d1 && !h4) return { pair, skipped: true, reason: "Need D1 or H4 candles for the trend bias" };
+  const atr = atrSeries(c), n = c.length; if (atr[n - 1] == null) return { pair, skipped: true, reason: "Not enough candles for ATR" };
+  const bD = d1 ? biasOf(d1, 2) : { dir: 0, structure: "n/a", note: "no D1 data" }, b4 = h4 ? biasOf(h4, 3) : { dir: 0, structure: "n/a", note: "no H4 data" };
+  const pools = buildPools(c, atr[n - 1], d1), ctx = { c, atr, n, o, pools, h4, d1 };
+  const rangeSrc = h4 ? h4.slice(-60) : d1.slice(-20), rHi = Math.max(...rangeSrc.map((x) => x.high)), rLo = Math.min(...rangeSrc.map((x) => x.low)), rMid = (rHi + rLo) / 2;
+  const rejects = []; let best = null;
+  for (const dir of [-1, 1]) {
+    if (bD.dir === -dir) { rejects.push(`${dir === 1 ? "long" : "short"} setups ignored: Daily trend is ${bD.dir === 1 ? "up" : "down"}`); continue; }
+    for (const s of buildSetups(ctx, dir)) {
+      if (s.rejected) { rejects.push(s.rejected); continue; }
+      const tg = targets(ctx, s); if (tg.rejected) { rejects.push(tg.rejected); continue; }
+      const bias = { d1: bD.dir, h4: b4.dir, discount: dir === 1 ? s.entry < rMid : s.entry > rMid };
+      const g = gradeOf(ctx, s, tg, bias); if (!g.grade) { rejects.push(`score ${g.score} below 5`); continue; }
+      let grade = g.grade; if (b4.dir === -dir && grade === "A") grade = "B"; // fighting the H4 trend caps the grade
+      const cand = { s, tg, g: { ...g, grade }, bias, dir };
+      if (!best || cand.g.score > best.g.score || (cand.g.score === best.g.score && cand.s.mssIdx > best.s.mssIdx)) best = cand;
+    }
+  }
+  if (!best) return { pair, skipped: true, reason: rejects.length ? [...new Set(rejects)].slice(0, 3).join("; ") : "No sweep + structure shift + zone setup in the last " + o.sweepWin + " candles", details: { bias: { d1: bD.note, h4: b4.note } } };
+
+  const { s, tg, g } = best, dirTxt = s.dir === 1 ? "bullish" : "bearish", rr2 = Math.abs(tg.tp2.price - s.entry) / s.risk;
+  const f = (x) => Number(x.toFixed(5)), planTp = (t) => (t ? { price: tidy(t.price), rr: Number(t.rr.toFixed(2)), basis: t.kind } : null);
+  const plan = {
+    entryType: "limit", entryPrice: tidy(s.entry), zone: [tidy(s.zone.lo), tidy(s.zone.hi)], zoneType: s.zone.type, stopLoss: tidy(s.sl), riskATR: Number((s.risk / atr[n - 1]).toFixed(2)),
+    tp1: planTp(tg.tp1), tp2: planTp(tg.tp2), tp3: planTp(tg.tp3), management: tg.tp3 ? "TP1: close 1/3 and move SL to entry · TP2: close 1/3 and move SL to TP1 · TP3: close the runner" : "TP1: close 1/2 and move SL to entry · TP2: close the rest", validBars: o.validBars,
+  };
+  const lastT = tms(c[n - 1].time);
+  const reasoning = {
+    htfBias: { direction: bD.dir === 1 ? "bullish" : bD.dir === -1 ? "bearish" : b4.dir === 1 ? "bullish" : b4.dir === -1 ? "bearish" : "ranging", basis: `Daily: ${bD.note}. H4: ${b4.note}.` },
+    session: { name: g.session, inKillZone: KILL.includes(g.session) },
+    structureShift: { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the sweep, a candle closed ${s.dir === -1 ? "below" : "above"} the last internal swing at ${f(s.ref.price)} ${s.disp ? "with strong displacement" : "(weak displacement)"}.` },
+    liquiditySweep: { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
+    orderBlock: s.ob ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Order block at the origin of the move.` } : null,
+    fvg: s.fvg ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Fair value gap left by the displacement leg.` } : null,
+    breaker: null,
+    riskReward: { planned: Number(rr2.toFixed(2)), minimumRequired: o.minRR, meetsMinimum: rr2 >= o.minRR },
+    plan, score: g.score, scorePoints: g.pts,
+    lifecycle: { state: s.state, createdAt: new Date().toISOString(), notified: {} },
+    gradeExplanation: `Grade ${g.grade} · score ${g.score}/11. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
+  };
+  return {
+    pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
+    entry: tidy(s.entry), stopLoss: tidy(s.sl), takeProfit: tidy(tg.tp2.price), plannedRR: Number(rr2.toFixed(2)),
+    confluences: g.pts.map((x) => x.replace(/^\+\d+ /, "")).concat([`Limit entry ${tidy(s.entry)} in ${s.zone.type} ${tidy(s.zone.lo)}–${tidy(s.zone.hi)}`, `TP1 ${plan.tp1.price} (1R) · TP2 ${plan.tp2.price} (${plan.tp2.rr}R, ${plan.tp2.basis})${plan.tp3 ? ` · TP3 ${plan.tp3.price} (${plan.tp3.rr}R)` : ""}`]),
+    reasoning, candleTime: tms(c[s.mssIdx].time), state: s.state, plan, atr: atr[n - 1], lastCandleTime: lastT,
+  };
+}
+
+module.exports = { analyze, TF_SEC, atrSeries, pivots, biasOf };

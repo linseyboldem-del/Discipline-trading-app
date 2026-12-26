@@ -1,6 +1,6 @@
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 const { analyzePair } = require("./detection");
-const { sendTelegramMessage, formatSignalMessage } = require("./telegram");
+const { sendTelegramMessage, formatSignalMessage, formatFillMessage, formatOutcomeMessage } = require("./telegram");
 
 async function loadCandles(pair, timeframe, limit = 150) {
   const { data, error } = await supabaseAdmin
@@ -24,72 +24,67 @@ async function loadCandles(pair, timeframe, limit = 150) {
     .reverse();
 }
 
-async function runScanForUser(userId) {
-  const { data: config, error: configErr } = await supabaseAdmin
-    .from("scanner_config")
-    .select("*")
-    .eq("user_id", userId)
-    .maybeSingle();
+const { evaluatePlan } = require("./detection/outcome");
+const GRADE_RANK = { A: 3, B: 2, C: 1 };
+const LIVE = new Set(["pending", "filled"]);
 
+// Re-play every still-open signal against the candles that formed after it, and record how it ended.
+async function trackOutcomes(userId, pair, entryCandles, config, cache) {
+  const { data: open } = await supabaseAdmin.from("signals").select("*").eq("user_id", userId).eq("pair", pair).in("status", ["new", "acted_on"]).order("created_at", { ascending: false }).limit(60);
+  for (const sig of open || []) {
+    const plan = sig.reasoning?.plan; const lc = sig.reasoning?.lifecycle;
+    if (!plan || !lc || !LIVE.has(lc.state === "active" ? "filled" : lc.state)) continue;
+    const mss = new Date(sig.candle_time).getTime();
+    const ev = evaluatePlan({ direction: sig.direction, plan, mssTime: mss, candles: entryCandles.slice(0, -1) });
+    const prev = lc.state; const next = ev.state === "filled" ? "active" : ev.state;
+    if (next === prev && ev.stage === lc.stage) continue;
+    const lifecycle = { ...lc, state: next, stage: ev.stage ?? lc.stage ?? 0, filledAt: ev.filledAt ? new Date(ev.filledAt).toISOString() : lc.filledAt, closedAt: ev.closedAt ? new Date(ev.closedAt).toISOString() : undefined, resultR: ev.resultR, note: ev.reason };
+    const closed = !["pending", "active"].includes(next);
+    await supabaseAdmin.from("signals").update({ reasoning: { ...sig.reasoning, lifecycle }, ...(closed && sig.status === "new" ? { status: "expired" } : {}) }).eq("id", sig.id);
+    if (next === "active" && prev === "pending") await notifyFill(config, sig, plan);
+    if (closed && ev.resultR != null && lc.state !== next && config?.telegram_enabled && config.telegram_chat_id && sig.status === "acted_on") await sendTelegramMessage(config.telegram_chat_id, formatOutcomeMessage(sig, lifecycle));
+  }
+}
+async function notifyFill(config, sig, plan) {
+  if (!config?.telegram_enabled || !config.telegram_chat_id) return;
+  if ((GRADE_RANK[sig.grade] || 0) < (GRADE_RANK[config.min_grade_for_alert] || 1)) return;
+  await sendTelegramMessage(config.telegram_chat_id, formatFillMessage(sig, plan));
+}
+
+async function runScanForUser(userId) {
+  const { data: config, error: configErr } = await supabaseAdmin.from("scanner_config").select("*").eq("user_id", userId).maybeSingle();
   if (configErr) throw new Error(configErr.message);
   if (!config) throw new Error("No scanner_config found for this user. Set it up in Settings first.");
 
   const results = [];
-
   for (const pair of config.pairs) {
     const candlesByTimeframe = {};
-    for (const tf of config.timeframes) {
-      candlesByTimeframe[tf] = await loadCandles(pair, tf);
-    }
+    for (const tf of config.timeframes) candlesByTimeframe[tf] = await loadCandles(pair, tf, tf === "M15" || tf === "H1" || tf === "M5" ? 450 : tf === "H4" ? 160 : 70);
+    const entryCandles = candlesByTimeframe.M15 || candlesByTimeframe.H1 || candlesByTimeframe.M5 || [];
 
-    const result = analyzePair(pair, candlesByTimeframe, { minRR: 1.5 });
+    try { await trackOutcomes(userId, pair, entryCandles, config); } catch (e) { console.error(`[scanner] outcome tracking failed for ${pair}:`, e.message); }
+
+    const result = analyzePair(pair, candlesByTimeframe, {});
     results.push(result);
-
     if (result.skipped) continue;
 
-    const { error: insertErr, data: inserted } = await supabaseAdmin
-      .from("signals")
-      .upsert(
-        {
-          user_id: userId,
-          pair: result.pair,
-          direction: result.direction === "bullish" ? "long" : "short",
-          grade: result.grade,
-          model: result.model,
-          htf_bias: result.htfBias,
-          session: result.session,
-          entry: result.entry,
-          stop_loss: result.stopLoss,
-          take_profit: result.takeProfit,
-          planned_rr: result.plannedRR,
-          confluences: result.confluences,
-          reasoning: result.reasoning,
-          candle_time: new Date(result.candleTime).toISOString(),
-        },
-        { onConflict: "user_id,pair,model,candle_time", ignoreDuplicates: true }
-      )
-      .select()
-      .maybeSingle();
+    const candleIso = new Date(result.candleTime).toISOString();
+    // The same setup (same pair + same structure-shift candle) must stay ONE signal: levels are frozen at first detection.
+    const { data: existing } = await supabaseAdmin.from("signals").select("id").eq("user_id", userId).eq("pair", result.pair).eq("candle_time", candleIso).limit(1);
+    if (existing && existing.length) continue;
 
-    if (insertErr) {
-      console.error(`Failed to insert signal for ${pair}:`, insertErr.message);
-      continue;
-    }
+    const { error: insertErr, data: inserted } = await supabaseAdmin.from("signals").insert({
+      user_id: userId, pair: result.pair, direction: result.direction === "bullish" ? "long" : "short", grade: result.grade, model: result.model,
+      htf_bias: result.htfBias, session: result.session, entry: result.entry, stop_loss: result.stopLoss, take_profit: result.takeProfit, planned_rr: result.plannedRR,
+      confluences: result.confluences, reasoning: result.reasoning, candle_time: candleIso,
+    }).select().maybeSingle();
+    if (insertErr) { console.error(`Failed to insert signal for ${pair}:`, insertErr.message); continue; }
 
-    if (inserted && !inserted.notified) {
-      const gradeRank = { A: 3, B: 2, C: 1 };
-      const shouldNotify =
-        config.telegram_enabled &&
-        config.telegram_chat_id &&
-        gradeRank[inserted.grade] >= gradeRank[config.min_grade_for_alert];
-
-      if (shouldNotify) {
-        await sendTelegramMessage(config.telegram_chat_id, formatSignalMessage(result));
-        await supabaseAdmin.from("signals").update({ notified: true }).eq("id", inserted.id);
-      }
+    if (inserted && config.telegram_enabled && config.telegram_chat_id && (GRADE_RANK[inserted.grade] || 0) >= (GRADE_RANK[config.min_grade_for_alert] || 1)) {
+      await sendTelegramMessage(config.telegram_chat_id, formatSignalMessage(result));
+      await supabaseAdmin.from("signals").update({ notified: true }).eq("id", inserted.id);
     }
   }
-
   return results;
 }
 

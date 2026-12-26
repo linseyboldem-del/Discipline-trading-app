@@ -3,11 +3,17 @@ import { api } from "../lib/api";
 import { useNavigate } from "react-router-dom";
 import { Radar, RefreshCw, ArrowUpCircle, ArrowDownCircle, ChevronDown, CandlestickChart } from "lucide-react";
 
-const MODEL_LABEL = { unicorn: "Unicorn (FVG + OB)", ob_fvg: "Order block + FVG", breaker: "Breaker block", other: "Single factor" };
+const MODEL_LABEL = { sweep_mss_poi: "Sweep → MSS → zone", unicorn: "Unicorn (FVG + OB)", ob_fvg: "Order block + FVG", breaker: "Breaker block", other: "Single factor" };
 const SESSION_LABEL = { asian: "Asian", london: "London KZ", ny_am: "NY AM KZ", ny_pm: "NY PM KZ", other: "Off-hours" };
 // 7 significant digits removes float noise from older stored signals (48717.283950000005 -> 48717.28)
 const num = (v) => (v == null || v === "" || isNaN(v) ? "—" : String(Number(Number(v).toPrecision(7))));
 
+const STATE_LABEL = {
+  pending: ["Pending — wait for price to reach the entry", "border-warn text-warn"], active: ["Entry filled — trade running", "border-good text-good"],
+  tp1: ["TP1 hit", "border-good text-good"], tp2: ["TP2 hit", "border-good text-good"], tp3: ["All targets hit", "border-good text-good"],
+  tp1_stopped: ["TP1 hit, then stopped at breakeven", "border-line text-muted"], tp2_stopped: ["TP2 hit, then stopped", "border-good text-good"],
+  sl: ["Stopped out", "border-bad text-bad"], expired: ["Expired — never filled", "border-line text-muted"], invalidated: ["Invalidated before fill", "border-line text-muted"], time_exit: ["Closed on time limit", "border-line text-muted"],
+};
 const GRADE_STYLES = {
   A: "border-good text-good",
   B: "border-warn text-warn",
@@ -21,6 +27,7 @@ export default function Signals() {
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState({});
+  const [stats, setStats] = useState(null);
   const [onlyGoodRR, setOnlyGoodRR] = useState(true);
   const navigate = useNavigate();
 
@@ -38,6 +45,7 @@ export default function Signals() {
 
   useEffect(() => {
     loadSignals();
+    api.signalStats().then(setStats).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gradeFilter]);
 
@@ -71,8 +79,7 @@ export default function Signals() {
             <Radar className="text-gold" size={22} /> Signals
           </h2>
           <p className="text-sm text-muted">
-            Heuristic ICT/SMC confluence scan. Grade A requires stacked confluence, HTF bias
-            alignment, and kill-zone timing — still run these through your own checklist.
+            Rule-based ICT/SMC engine: a liquidity sweep, then a structure shift, then a fresh zone — traded with the Daily/H4 trend. Entries are limit orders, stops are ATR-buffered, targets are real liquidity. Still run each through your own checklist.
           </p>
         </div>
         <button onClick={handleScanNow} disabled={scanning} className="btn-primary flex items-center gap-2">
@@ -80,6 +87,17 @@ export default function Signals() {
           {scanning ? "Scanning..." : "Scan Now"}
         </button>
       </div>
+
+      {stats?.ALL && stats.ALL.closed > 0 && (
+        <div className="card flex flex-wrap gap-x-8 gap-y-2 text-sm">
+          {["ALL", "A", "B", "C"].filter((g) => stats[g]).map((g) => (
+            <div key={g}>
+              <p className="text-xs text-muted">{g === "ALL" ? "All grades" : `Grade ${g}`} · {stats[g].closed} closed</p>
+              <p className="font-medium">{stats[g].winRate ?? "—"}% win · avg {stats[g].avgR ?? "—"}R · total {stats[g].totalR}R</p>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="flex gap-2">
         {["", "A", "B", "C"].map((g) => (
@@ -152,12 +170,24 @@ export default function Signals() {
                   </div>
                 </div>
 
+                {r.lifecycle?.state && STATE_LABEL[r.lifecycle.state] && (
+                  <p className={`mt-3 inline-block text-xs px-2 py-1 rounded border ${STATE_LABEL[r.lifecycle.state][1]}`}>
+                    {STATE_LABEL[r.lifecycle.state][0]}{r.lifecycle.resultR != null && !["pending", "active"].includes(r.lifecycle.state) ? ` · ${r.lifecycle.resultR > 0 ? "+" : ""}${r.lifecycle.resultR}R` : ""}
+                  </p>
+                )}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3 text-sm">
-                  <Stat label="Entry" value={num(s.entry)} />
+                  <Stat label={r.plan ? "Limit entry" : "Entry"} value={num(s.entry)} />
                   <Stat label="Stop Loss" value={num(s.stop_loss)} />
-                  <Stat label="Take Profit" value={num(s.take_profit)} />
+                  <Stat label={r.plan ? "TP2 (main target)" : "Take Profit"} value={num(s.take_profit)} />
                   <Stat label="Planned R:R" value={s.planned_rr == null ? "no target" : s.planned_rr} />
                 </div>
+                {r.plan && (
+                  <div className="mt-3 text-xs text-muted space-y-1">
+                    <p>Zone {num(r.plan.zone?.[0])} – {num(r.plan.zone?.[1])} ({r.plan.zoneType}) · risk {r.plan.riskATR} ATR</p>
+                    <p>TP1 {num(r.plan.tp1?.price)} (1R) · TP2 {num(r.plan.tp2?.price)} ({r.plan.tp2?.rr}R, {r.plan.tp2?.basis}){r.plan.tp3 ? ` · TP3 ${num(r.plan.tp3.price)} (${r.plan.tp3.rr}R, ${r.plan.tp3.basis})` : ""}</p>
+                    <p>{r.plan.management}</p>
+                  </div>
+                )}
 
                 <div className="mt-3">
                   <p className="text-xs uppercase text-muted mb-1">Confluences</p>

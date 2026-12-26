@@ -29,6 +29,7 @@ export const api = {
     authedFetch("/api/coach/analyze", { method: "POST", body: JSON.stringify({ limit }) }),
   coachHistory: () => authedFetch("/api/coach/history"),
   analyticsSummary: () => authedFetch("/api/analytics/summary"),
+  signalStats: () => authedFetch("/api/scanner/stats"),
   runScan: () => authedFetch("/api/scanner/run", { method: "POST" }),
   listSignals: (grade) => authedFetch(`/api/scanner/signals${grade ? `?grade=${grade}` : ""}`),
   updateSignalStatus: (id, status) =>

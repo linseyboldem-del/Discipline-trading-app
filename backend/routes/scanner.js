@@ -33,6 +33,22 @@ router.get("/signals", async (req, res) => {
   res.json(data);
 });
 
+// GET /api/scanner/stats — how the engine's signals actually ended (win rate / average R by grade)
+router.get("/stats", async (req, res) => {
+  const { data, error } = await supabaseAdmin.from("signals").select("grade, direction, pair, reasoning, created_at").eq("user_id", req.user.id).order("created_at", { ascending: false }).limit(500);
+  if (error) return res.status(500).json({ error: error.message });
+  const by = {}; const add = (k, r, win) => { const b = (by[k] ||= { signals: 0, closed: 0, wins: 0, losses: 0, totalR: 0, pending: 0, active: 0 }); b.signals++; if (r === "pending") b.pending++; else if (r === "active") b.active++; };
+  for (const s of data) {
+    const lc = s.reasoning?.lifecycle; if (!lc) continue;
+    for (const k of ["ALL", s.grade]) {
+      add(k, lc.state);
+      if (lc.resultR != null && !["pending", "active", "expired", "invalidated"].includes(lc.state)) { const b = by[k]; b.closed++; b.totalR += lc.resultR; if (lc.resultR > 0.05) b.wins++; else if (lc.resultR < -0.05) b.losses++; }
+    }
+  }
+  for (const b of Object.values(by)) { b.totalR = Number(b.totalR.toFixed(2)); b.avgR = b.closed ? Number((b.totalR / b.closed).toFixed(2)) : null; b.winRate = b.wins + b.losses ? Number(((b.wins / (b.wins + b.losses)) * 100).toFixed(0)) : null; }
+  res.json(by);
+});
+
 // PATCH /api/scanner/signals/:id  — mark a signal acted_on / skipped
 router.patch("/signals/:id", async (req, res) => {
   const userId = req.user.id;
