@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, ChevronDown } from "lucide-react";
 import { terminalApi } from "../lib/terminalApi";
 import { fmtPrice } from "../lib/tradeMath";
 import ChartPane from "../components/terminal/ChartPane";
 import OrderTicket from "../components/terminal/OrderTicket";
+import InstrumentPicker from "../components/terminal/InstrumentPicker";
 import PositionsPanel from "../components/terminal/PositionsPanel";
 import { PlanPanel, Watchlist, Alerts, PLAN } from "../components/terminal/SidePanels";
 import "../components/terminal/terminal.css";
 
 const TF_LABEL = { M5: "5m", M15: "15m", H1: "1h", H4: "4h", D1: "D" };
 const FALLBACK_SPEC = { tick_size: 0.01, tick_value: 1, digits: 2, volume_min: 0.01, volume_step: 0.01, volume_max: 50 };
+const MISSING_SPEC = { ...FALLBACK_SPEC, __missing: true };
 const today = () => new Date().toISOString().slice(0, 10);
 const loadJSON = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const saveJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
@@ -33,6 +35,13 @@ export default function Terminal() {
   const [checks, setChecksState] = useState(PLAN.criteria.map(() => false));
   const [alerts, setAlertsState] = useState(() => loadJSON("term_alerts", []));
   const [fatal, setFatal] = useState(null);
+  const [specs, setSpecs] = useState({});
+  const [favs, setFavsState] = useState(() => loadJSON("term_favs", null));
+  const [catalog, setCatalog] = useState({ instruments: [], counts: {}, ready: false });
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [draft, setDraft] = useState(null);
+  const [external, setExternal] = useState(null);
+  const [atr, setAtr] = useState(0);
 
   const notify = useCallback((msg, kind = "info") => {
     const id = Date.now() + Math.random();
@@ -45,12 +54,25 @@ export default function Terminal() {
   useEffect(() => {
     terminalApi.bootstrap().then((b) => {
       setBoot(b);
-      setPair((p) => (b.pairs.includes(p) ? p : b.pairs[0]));
+      setFavsState((f) => f || b.defaultPairs);
     }).catch((e) => setFatal(e.message));
     terminalApi.signals().then((s) => setSignals(Array.isArray(s) ? s : s.signals || [])).catch(() => {});
   }, []);
 
-  useEffect(() => { localStorage.setItem("term_pair", pair); }, [pair]);
+  const setFavs = (v) => { setFavsState(v); saveJSON("term_favs", v); };
+  const toggleFav = (sym) => setFavs(favs.includes(sym) ? favs.filter((f) => f !== sym) : [...favs, sym]);
+  useEffect(() => { localStorage.setItem("term_pair", pair); setDraft(null); setAtr(0); }, [pair]);
+
+  // instrument catalog (everything the broker offers), refreshed until it arrives
+  const loadCatalog = useCallback(async () => {
+    try { setCatalog(await terminalApi.instruments()); } catch { /* retry */ }
+  }, []);
+  useEffect(() => {
+    if (!boot) return;
+    loadCatalog();
+    const t = setInterval(loadCatalog, catalog.ready ? 120000 : 5000);
+    return () => clearInterval(t);
+  }, [boot, catalog.ready, loadCatalog]);
   useEffect(() => { localStorage.setItem("term_tf", tf); }, [tf]);
   useEffect(() => { localStorage.setItem("term_req", requireChecklist ? "1" : "0"); }, [requireChecklist]);
 
@@ -76,16 +98,32 @@ export default function Terminal() {
     try { setClosed((await terminalApi.positions("closed")).positions); } catch { /* ignore */ }
   }, []);
 
+  // everything we want prices for: favourites + current chart + open/pending positions
+  const wanted = useMemo(() => {
+    const set = new Set([pair, ...(favs || []), ...open.map((p) => p.pair), ...pending.map((p) => p.pair)]);
+    return [...set].slice(0, 40);
+  }, [pair, favs, open, pending]);
+  const wantedKey = wanted.join(",");
+  const wantedRef = useRef(wanted);
+  wantedRef.current = wanted;
+
   useEffect(() => {
     if (!boot) return;
     let alive = true;
-    const q = async () => { try { const r = await terminalApi.quotes(); if (alive) setQuotes(r.quotes); } catch { /* retry */ } };
+    const q = async () => {
+      try {
+        const r = await terminalApi.quotes(wantedRef.current);
+        if (!alive) return;
+        setQuotes(r.quotes);
+        if (r.specs && Object.keys(r.specs).length) setSpecs((s) => ({ ...s, ...r.specs }));
+      } catch { /* retry */ }
+    };
     q(); refreshPositions(); refreshClosed();
     const t1 = setInterval(q, 1000);
     const t2 = setInterval(refreshPositions, 2000);
     const t3 = setInterval(refreshClosed, 6000);
     return () => { alive = false; clearInterval(t1); clearInterval(t2); clearInterval(t3); };
-  }, [boot, refreshPositions, refreshClosed]);
+  }, [boot, refreshPositions, refreshClosed, wantedKey]);
 
   // ---- alerts -------------------------------------------------------------
   const alertsRef = useRef(alerts);
@@ -107,18 +145,22 @@ export default function Terminal() {
   const askNotifyPermission = () => { try { window.Notification?.requestPermission(); } catch { /* ignore */ } };
 
   // ---- derived ------------------------------------------------------------
-  const specs = boot?.specs || {};
-  const spec = specs[pair] || FALLBACK_SPEC;
-  const quote = quotes[pair] && quotes[pair].ageSec <= 30 ? quotes[pair] : null;
+  const spec = specs[pair] || MISSING_SPEC;
+  const qState = quotes[pair]?.state || "none";
+  const quote = qState === "live" && specs[pair] ? quotes[pair] : null;
   const pairPositions = useMemo(() => [...open, ...pending].filter((p) => p.pair === pair), [open, pending, pair]);
   const signal = useMemo(() => signals.find((s) => s.pair === pair && s.status === "new") || null, [signals, pair]);
-  const anyLive = Object.values(quotes).some((q) => q.ageSec <= 30);
+  const anyLive = Object.values(quotes).some((q) => q.state === "live");
+  const anyTick = Object.values(quotes).some((q) => q.state !== "none");
 
   // ---- actions ------------------------------------------------------------
   const run = (fn, ok) => async (...a) => { try { await fn(...a); if (ok) notify(ok, "good"); } catch (e) { onError(e); } finally { refreshPositions(); refreshClosed(); } };
   const doClose = run((id) => terminalApi.close(id), "Position closed");
   const doCloseAll = run(() => terminalApi.closeAll(), "All positions closed");
   const doCancel = run((id) => terminalApi.cancel(id), "Order cancelled");
+  const doBreakeven = run((id) => terminalApi.breakeven(id), "Stop moved to breakeven");
+  const doPartial = run((id) => terminalApi.partial(id, 0.5), "Closed 50%");
+  const onDraftMove = useCallback((field, price, live) => { setExternal({ pair, field, price, n: live ? undefined : Date.now(), t: Math.random() }); }, [pair]);
   const onModify = async (id, patch) => { await terminalApi.modify(id, patch); await refreshPositions(); notify("Level updated", "good"); };
   const loadSignal = () => {
     if (!signal) return;
@@ -136,9 +178,9 @@ export default function Terminal() {
     <div className="tm-root">
       <header className="tm-top">
         <Link to="/" className="tm-back"><ArrowLeft size={14} /> App</Link>
-        <select className="tm-select" value={pair} onChange={(e) => setPair(e.target.value)}>
-          {boot.pairs.map((p) => <option key={p}>{p}</option>)}
-        </select>
+        <button className="tm-instbtn" onClick={() => { setPickerOpen(true); loadCatalog(); }} title="Search all instruments (forex, indices, metals, crypto, stocks)">
+          {pair} <ChevronDown size={14} />
+        </button>
         <div className="tm-tabs inline">
           {boot.timeframes.slice().reverse().map((t) => (
             <button key={t} className={tf === t ? "on" : ""} onClick={() => setTf(t)}>{TF_LABEL[t]}</button>
@@ -149,10 +191,13 @@ export default function Terminal() {
           <button className={view === "grid" ? "on" : ""} onClick={() => setView("grid")}>All pairs</button>
         </div>
         <div className="tm-quote">
-          {quote ? <><span className="down">{fmtPrice(quote.bid, spec)}</span><span className="tm-muted"> / </span><span className="up">{fmtPrice(quote.ask, spec)}</span></> : <span className="tm-muted">no live price</span>}
+          {quote ? <><span className="down">{fmtPrice(quote.bid, spec)}</span><span className="tm-muted"> / </span><span className="up">{fmtPrice(quote.ask, spec)}</span></> : quotes[pair] && specs[pair] ? <span className="tm-muted">last {fmtPrice(quotes[pair].bid, spec)}</span> : <span className="tm-muted">—</span>}
         </div>
-        <div className="tm-status" title={anyLive ? "Bridge is pushing live prices" : "Start the MT5 bridge to get live prices"}>
-          <i className={`dot ${anyLive ? "on" : "off"}`} /> {anyLive ? "Live" : "Bridge offline"}
+        <span className={`tm-pill ${qState === "live" ? "live" : qState === "closed" ? "closed" : "off"}`}>
+          {qState === "live" ? "Live" : qState === "closed" ? "Market closed" : "No price"}
+        </span>
+        <div className="tm-status" title={anyTick ? "Bridge is connected" : "Start the Discipline Bridge on your Desktop"}>
+          <i className={`dot ${anyTick ? "on" : "off"}`} /> {anyTick ? "Bridge connected" : "Bridge offline"}
         </div>
         {account && (
           <div className={`tm-badge ${account.tradingAllowed ? "ok" : "bad"}`}>
@@ -164,16 +209,17 @@ export default function Terminal() {
       <div className="tm-body">
         <div className="tm-main">
           <div className="tm-chartarea">
+            {view === "single" && <div className="tm-axisnote">Chart time = MT5 server time</div>}
             {view === "single" ? (
-              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} interactive onModify={onModify} onError={onError} />
+              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} draft={draft} interactive tools onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
             ) : (
               <div className="tm-grid">
-                {boot.pairs.map((p) => {
-                  const q = quotes[p] && quotes[p].ageSec <= 30 ? quotes[p] : null;
+                {(favs || boot.defaultPairs).slice(0, 12).map((p) => {
+                  const q = quotes[p] && quotes[p].state === "live" && specs[p] ? quotes[p] : null;
                   return (
                     <div key={p} className="tm-cell" onClick={() => { setPair(p); setView("single"); }}>
-                      <div className="tm-cell-head"><b>{p}</b><span>{q ? fmtPrice(q.bid, specs[p]) : "—"}</span></div>
-                      <ChartPane pair={p} timeframe={tf} quote={q} spec={specs[p] || FALLBACK_SPEC} positions={[...open, ...pending].filter((x) => x.pair === p)} compact />
+                      <div className="tm-cell-head"><b>{p}</b><span>{q ? fmtPrice(q.bid, specs[p]) : quotes[p]?.state === "closed" ? "closed" : "—"}</span></div>
+                      <ChartPane pair={p} timeframe={tf} quote={q} spec={specs[p] || MISSING_SPEC} positions={[...open, ...pending].filter((x) => x.pair === p)} compact />
                     </div>
                   );
                 })}
@@ -181,7 +227,7 @@ export default function Terminal() {
             )}
           </div>
           <PositionsPanel account={account} open={open} pending={pending} closed={closed} quotes={quotes} specs={specs}
-            onClose={doClose} onCloseAll={doCloseAll} onCancel={doCancel} onSelect={(p) => { setPair(p); setView("single"); }} />
+            onClose={doClose} onCloseAll={doCloseAll} onBreakeven={doBreakeven} onPartial={doPartial} onCancel={doCancel} onSelect={(p) => { setPair(p); setView("single"); }} />
         </div>
 
         <aside className="tm-side">
@@ -194,7 +240,7 @@ export default function Terminal() {
             {tab === "order" && (
               <>
                 <OrderTicket pair={pair} quote={quote} spec={spec} account={account} criteriaDone={criteriaDone} requireChecklist={requireChecklist}
-                  prefill={prefill} onPlaced={() => { refreshPositions(); }} notify={notify} />
+                  prefill={prefill} atr={atr} external={external} onDraft={setDraft} onPlaced={() => { refreshPositions(); }} notify={notify} />
                 <label className="tm-check pad">
                   <input type="checkbox" checked={requireChecklist} onChange={(e) => setRequireChecklist(e.target.checked)} />
                   <span>Require the Plan checklist before an order</span>
@@ -202,12 +248,13 @@ export default function Terminal() {
               </>
             )}
             {tab === "plan" && <PlanPanel pair={pair} checks={checks} setChecks={setChecks} signal={signal} onLoadSignal={loadSignal} />}
-            {tab === "watch" && <Watchlist pairs={boot.pairs} quotes={quotes} specs={specs} pair={pair} onSelect={setPair} />}
+            {tab === "watch" && <Watchlist pairs={favs || boot.defaultPairs} quotes={quotes} specs={specs} pair={pair} onSelect={setPair} onRemove={(p) => setFavs(favs.filter((f) => f !== p))} onAdd={() => setPickerOpen(true)} />}
             {tab === "alerts" && <Alerts pair={pair} quote={quote} spec={spec} alerts={alerts} setAlerts={setAlerts} />}
           </div>
         </aside>
       </div>
 
+      {pickerOpen && <InstrumentPicker instruments={catalog.instruments} counts={catalog.counts} ready={catalog.ready} favs={favs || []} onToggleFav={toggleFav} onPick={(s) => { setPair(s); setView("single"); }} onClose={() => setPickerOpen(false)} current={pair} />}
       <div className="tm-toasts">{toasts.map((t) => <div key={t.id} className={`tm-toast ${t.kind}`}>{t.msg}</div>)}</div>
     </div>
   );

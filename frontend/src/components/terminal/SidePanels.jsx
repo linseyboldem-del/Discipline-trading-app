@@ -54,26 +54,29 @@ export function PlanPanel({ pair, checks, setChecks, signal, onLoadSignal }) {
   );
 }
 
-export function Watchlist({ pairs, quotes, specs, pair, onSelect }) {
+export function Watchlist({ pairs, quotes, specs, pair, onSelect, onRemove, onAdd }) {
   return (
     <div className="tm-pad">
       <table className="tm-table tight">
-        <thead><tr><th>Pair</th><th>Bid</th><th>Ask</th><th>Spr</th></tr></thead>
+        <thead><tr><th>Pair</th><th>Bid</th><th>Ask</th><th>Spr</th><th></th></tr></thead>
         <tbody>
           {pairs.map((p) => {
             const q = quotes[p], sp = specs[p];
-            const stale = !q || q.ageSec > 30;
+            const stale = !q || q.state !== "live";
             return (
               <tr key={p} className={p === pair ? "sel" : ""} onClick={() => onSelect(p)}>
                 <td><i className={`dot ${stale ? "off" : "on"}`} /> <b>{p}</b></td>
                 <td>{q ? fmtPrice(q.bid, sp) : "—"}</td>
                 <td>{q ? fmtPrice(q.ask, sp) : "—"}</td>
                 <td>{q && sp ? Math.round((q.ask - q.bid) / sp.tick_size) : "—"}</td>
+                <td className="act" onClick={(e) => e.stopPropagation()}>{onRemove && <button title="Remove from watchlist" onClick={() => onRemove(p)}>×</button>}</td>
               </tr>
             );
           })}
         </tbody>
       </table>
+      {onAdd && <button className="tm-btn wide" onClick={onAdd}>+ Add instrument</button>}
+      <p className="tm-hint">Grey dot = market closed or no price.</p>
     </div>
   );
 }

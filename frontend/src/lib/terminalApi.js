@@ -24,7 +24,10 @@ async function call(path, options = {}) {
 
 export const terminalApi = {
   bootstrap: () => call("/api/terminal/bootstrap"),
-  quotes: () => call("/api/terminal/quotes"),
+  instruments: () => call("/api/terminal/instruments"),
+  quotes: (symbols = []) => call(`/api/terminal/quotes?symbols=${encodeURIComponent(symbols.join(","))}`),
+  partial: (id, fraction = 0.5) => call(`/api/terminal/positions/${id}/partial`, { method: "POST", body: JSON.stringify({ fraction }) }),
+  breakeven: (id) => call(`/api/terminal/positions/${id}/breakeven`, { method: "POST" }),
   candles: (pair, timeframe, limit = 300) =>
     call(`/api/terminal/candles?pair=${encodeURIComponent(pair)}&timeframe=${timeframe}&limit=${limit}`),
   account: () => call("/api/terminal/account"),

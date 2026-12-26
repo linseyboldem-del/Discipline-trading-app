@@ -1,7 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createChart, CrosshairMode, LineStyle } from "lightweight-charts";
 import { terminalApi } from "../../lib/terminalApi";
 import { pnlFor, exitFill, fmtPrice, snapToTick } from "../../lib/tradeMath";
+import DrawingLayer from "./DrawingLayer";
+
+const TF_SEC = { M5: 300, M15: 900, H1: 3600, H4: 14400, D1: 86400 };
 
 const toBar = (c) => ({
   time: Math.floor(new Date(c.candle_time).getTime() / 1000),
@@ -13,15 +16,17 @@ const THEME = {
   up: "#26a69a", down: "#ef5350", buy: "#2f9e5b", sell: "#d9534f", pending: "#d6a53a", signal: "#6ea8fe",
 };
 
-export default function ChartPane({ pair, timeframe, quote, spec, positions = [], signal, interactive = false, compact = false, onModify, onError }) {
+export default function ChartPane({ pair, timeframe, quote, spec, positions = [], signal, draft = null, interactive = false, compact = false, tools = false, onModify, onDraftMove, onAtr, onError }) {
   const boxRef = useRef(null);
   const chartRef = useRef(null);
   const seriesRef = useRef(null);
   const lastBarRef = useRef(null);
   const linesRef = useRef(new Map()); // key -> { line, drag }
   const dragRef = useRef(null);
+  const barsRef = useRef([]);
+  const [api, setApi] = useState(null); // {chart, series} once created, for the drawing layer
   const latest = useRef({});
-  latest.current = { positions, signal, quote, spec, onModify, onError, pair, timeframe };
+  latest.current = { positions, signal, quote, spec, onModify, onError, onDraftMove, onAtr, pair, timeframe, draft };
 
   // ---- create chart once -------------------------------------------------
   useEffect(() => {
@@ -56,7 +61,8 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
     });
     chartRef.current = chart;
     seriesRef.current = series;
-    return () => { chart.remove(); chartRef.current = null; seriesRef.current = null; linesRef.current.clear(); };
+    setApi({ chart, series });
+    return () => { chart.remove(); chartRef.current = null; seriesRef.current = null; linesRef.current.clear(); setApi(null); };
   }, [compact]);
 
   // ---- price precision per instrument (EURUSD needs 5 decimals, indices 1, ...) ----
@@ -71,6 +77,14 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
     if (!series) return;
     series.setData([]);
     lastBarRef.current = null;
+    barsRef.current = [];
+    const reportAtr = () => {
+      const b = barsRef.current, n = 14;
+      if (b.length < n + 1 || !latest.current.onAtr) return;
+      let sum = 0;
+      for (let i = b.length - n; i < b.length; i++) sum += Math.max(b[i].high - b[i].low, Math.abs(b[i].high - b[i - 1].close), Math.abs(b[i].low - b[i - 1].close));
+      latest.current.onAtr(sum / n);
+    };
 
     (async () => {
       try {
@@ -78,6 +92,8 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
         if (!alive) return;
         const bars = candles.map(toBar).filter((b) => b.time);
         series.setData(bars);
+        barsRef.current = bars;
+        reportAtr();
         lastBarRef.current = bars[bars.length - 1] || null;
         if (bars.length) chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - (compact ? 60 : 130)), to: bars.length + 6 });
       } catch (e) { latest.current.onError?.(e); }
@@ -91,6 +107,9 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
           if (lastBarRef.current && c.time < lastBarRef.current.time) continue;
           series.update(c);
           lastBarRef.current = c;
+          const arr = barsRef.current;
+          if (arr.length && arr[arr.length - 1].time === c.time) arr[arr.length - 1] = c;
+          else if (!arr.length || c.time > arr[arr.length - 1].time) arr.push(c);
         }
       } catch { /* transient; next poll retries */ }
     }, compact ? 15000 : 5000);
@@ -104,6 +123,8 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
     const bar = { ...last, high: Math.max(last.high, quote.bid), low: Math.min(last.low, quote.bid), close: quote.bid };
     series.update(bar);
     lastBarRef.current = bar;
+    const arr = barsRef.current;
+    if (arr.length && arr[arr.length - 1].time === bar.time) arr[arr.length - 1] = bar;
   }, [quote?.bid]);
 
   // ---- price lines: positions, pending orders, scanner signal ------------
@@ -128,6 +149,14 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
         const pnl = pnlFor(p.direction, entry, Number(p.take_profit), lots, spec);
         out.push({ key: `tp:${p.id}`, price: Number(p.take_profit), color: THEME.buy, style: LineStyle.Dashed, width: 1, title: `TP +$${Math.abs(pnl).toFixed(2)}`, drag: { id: p.id, field: "takeProfit" } });
       }
+    }
+    const dr = latest.current.draft;
+    if (dr && !compact) {
+      const col = dr.side === "long" ? THEME.buy : THEME.sell;
+      if (dr.entry != null && dr.otype !== "market") out.push({ key: "dr:en", price: dr.entry, color: THEME.pending, style: LineStyle.Solid, width: 1, title: `${dr.side === "long" ? "BUY" : "SELL"} ${dr.otype.toUpperCase()}`, drag: { draft: "entry" } });
+      if (dr.sl != null) out.push({ key: "dr:sl", price: dr.sl, color: THEME.sell, style: LineStyle.Dashed, width: 2, title: `SL (new) ${dr.slMoney != null ? "-$" + dr.slMoney.toFixed(2) : ""}`, drag: { draft: "sl" } });
+      if (dr.tp != null) out.push({ key: "dr:tp", price: dr.tp, color: THEME.buy, style: LineStyle.Dashed, width: 2, title: `TP (new) ${dr.tpMoney != null ? "+$" + dr.tpMoney.toFixed(2) : ""}`, drag: { draft: "tp" } });
+      void col;
     }
     if (signal && !compact) {
       const tag = `SIG ${signal.grade}`;
@@ -154,7 +183,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
       else linesRef.current.set(w.key, { line: series.createPriceLine(opts), drag: w.drag, price: w.price });
     }
   }
-  const sig = JSON.stringify([positions.map((p) => [p.id, p.status, p.entry_price, p.stop_loss, p.take_profit, p.lots]), signal?.id]);
+  const sig = JSON.stringify([positions.map((p) => [p.id, p.status, p.entry_price, p.stop_loss, p.take_profit, p.lots]), signal?.id, draft && [draft.side, draft.otype, draft.entry, draft.sl, draft.tp, draft.slMoney, draft.tpMoney]]);
   useEffect(syncLines, [sig, quote?.bid, quote?.ask, spec?.tick_size, spec?.tick_value, compact]);
 
   // ---- drag SL/TP lines --------------------------------------------------
@@ -192,14 +221,16 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
       const price = snapToTick(raw, latest.current.spec);
       d.v.price = price;
       d.v.line.applyOptions({ price });
+      if (d.v.drag.draft) latest.current.onDraftMove?.(d.v.drag.draft, Number(price.toFixed(latest.current.spec.digits)), true);
     };
     const up = async () => {
       const d = dragRef.current;
       if (!d) return;
       dragRef.current = null;
       setNav(true);
-      const { onModify, spec, onError } = latest.current;
+      const { onModify, spec, onError, onDraftMove } = latest.current;
       if (Math.abs(d.v.price - d.startPrice) < spec.tick_size / 2) return;
+      if (d.v.drag.draft) { onDraftMove?.(d.v.drag.draft, Number(d.v.price.toFixed(spec.digits))); return; }
       try {
         await onModify(d.v.drag.id, { [d.v.drag.field]: Number(d.v.price.toFixed(spec.digits)) });
       } catch (e) {
@@ -218,5 +249,10 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
     };
   }, [interactive]);
 
-  return <div ref={boxRef} className="tm-chart" data-testid={`chart-${pair}`} title={interactive ? "Drag the dashed SL / TP lines to move them" : undefined} />;
+  return (
+    <div className="tm-chartwrap">
+      <div ref={boxRef} className="tm-chart" data-testid={`chart-${pair}`} title={interactive ? "Drag the dashed SL / TP lines to move them" : undefined} />
+      {tools && api && <DrawingLayer chart={api.chart} series={api.series} barsRef={barsRef} tfSec={TF_SEC[timeframe] || 900} pair={pair} digits={spec.digits} />}
+    </div>
+  );
 }

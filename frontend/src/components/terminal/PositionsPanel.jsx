@@ -9,12 +9,12 @@ function dur(from) {
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
-export default function PositionsPanel({ account, open, pending, closed, quotes, specs, onClose, onCloseAll, onCancel, onSelect }) {
+export default function PositionsPanel({ account, open, pending, closed, quotes, specs, onClose, onCloseAll, onCancel, onSelect, onBreakeven, onPartial }) {
   const [tab, setTab] = useState("open");
   const rows = tab === "open" ? open : tab === "pending" ? pending : closed;
   const live = (p) => {
     const q = quotes[p.pair];
-    return q ? pnlFor(p.direction, Number(p.entry_price), exitFill(p.direction, q), Number(p.lots), specs[p.pair]) : null;
+    return q && specs[p.pair] ? pnlFor(p.direction, Number(p.entry_price), exitFill(p.direction, q), Number(p.lots), specs[p.pair]) : null;
   };
   const cls = (n) => (n == null ? "" : n >= 0 ? "up" : "down");
 
@@ -66,7 +66,10 @@ export default function PositionsPanel({ account, open, pending, closed, quotes,
                   <td className={cls(pnl)}>{pnl == null ? "—" : fmtSigned(pnl)}{tab === "closed" && p.r_multiple != null ? ` (${Number(p.r_multiple).toFixed(2)}R)` : ""}</td>
                   <td>{tab === "closed" ? (p.close_reason || "").replace("_", " ") : dur(p.opened_at || p.created_at)}</td>
                   <td className="act" onClick={(e) => e.stopPropagation()}>
-                    {tab === "open" && <button onClick={() => onClose(p.id)}>Close</button>}
+                    {tab === "open" && <>
+                      <button title="Move the stop to your entry price" onClick={() => onBreakeven(p.id)}>BE</button>
+                      <button title="Close half at market, keep the rest running" onClick={() => onPartial(p.id)}>50%</button>
+                      <button onClick={() => onClose(p.id)}>Close</button></>}
                     {tab === "pending" && <button onClick={() => onCancel(p.id)}>Cancel</button>}
                   </td>
                 </tr>

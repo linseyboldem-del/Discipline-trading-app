@@ -2,30 +2,8 @@
 // against the live MT5 bid/ask the bridge pushes. Nothing here touches a broker.
 const M = require("./paperMath");
 
-// ---- in-memory live market state (single backend instance) -----------------
-const quotes = new Map(); // pair -> { bid, ask, time, receivedAt }
-const specRows = new Map(); // pair -> raw spec row from the bridge
-
-function setQuotes(list) {
-  const now = Date.now();
-  let n = 0;
-  for (const q of list || []) {
-    const bid = Number(q.bid), ask = Number(q.ask);
-    if (!q.pair || !(bid > 0) || !(ask > 0)) continue;
-    quotes.set(q.pair, { bid, ask, time: q.time || null, receivedAt: now });
-    n++;
-  }
-  return n;
-}
-function setSpecs(list) {
-  for (const s of list || []) if (s && s.pair) specRows.set(s.pair, s);
-}
-const getQuote = (pair) => quotes.get(pair) || null;
-const getSpec = (pair) => M.getSpec(pair, specRows.get(pair));
-const allQuotes = () => Object.fromEntries([...quotes.entries()].map(([k, v]) => [k, { ...v, ageSec: (Date.now() - v.receivedAt) / 1000 }]));
-const allSpecs = (pairs) => Object.fromEntries(pairs.map((p) => [p, getSpec(p)]));
-const FRESH_SEC = 30;
-const isFresh = (q) => q && (Date.now() - q.receivedAt) / 1000 <= FRESH_SEC;
+const Mk = require("./market");
+const { setQuotes, setSpecs, getQuote, getSpec, hasSpec, isLive } = Mk;
 
 // ---- context ---------------------------------------------------------------
 async function loadContext(db, userId, now = new Date()) {
@@ -52,7 +30,7 @@ async function loadContext(db, userId, now = new Date()) {
   let floating = 0;
   for (const p of open) {
     const q = getQuote(p.pair);
-    if (q) floating += M.pnlFor(p.direction, Number(p.entry_price), M.exitFill(p.direction, q), Number(p.lots), getSpec(p.pair));
+    if (q && hasSpec(p.pair)) floating += M.pnlFor(p.direction, Number(p.entry_price), M.exitFill(p.direction, q), Number(p.lots), getSpec(p.pair));
   }
   return { rules: { ...M.DEFAULT_RULES, ...(rules.data || {}) }, balance, startBalance, floating, equity: balance + floating, open, pending, closed, todayClosed, todayOpened, dayStart, startingCapital: start };
 }
@@ -121,15 +99,17 @@ async function closePosition(db, pos, price, reason, now = new Date()) {
   return data;
 }
 
-// Called for every tick batch from the bridge.
-async function processTicks(db, pairs, now = new Date()) {
-  if (!pairs.length) return { filled: 0, closed: 0 };
-  const { data, error } = await db.from("paper_positions").select("*").in("status", ["pending", "open"]).in("pair", pairs);
+// Called for every tick batch from the bridge. Returns the pairs that still have
+// active positions so the bridge keeps streaming them.
+async function processTicks(db, now = new Date()) {
+  const { data, error } = await db.from("paper_positions").select("*").in("status", ["pending", "open"]);
   if (error) throw new Error(error.message);
   let filled = 0, closed = 0;
+  const activePairs = new Set();
   for (const p of data || []) {
+    activePairs.add(p.pair);
     const q = getQuote(p.pair);
-    if (!q) continue;
+    if (!q || !hasSpec(p.pair) || !isLive(p.pair)) continue; // never trade on stale / closed-market prices
     if (p.status === "pending") {
       if (M.pendingTriggered(p, q) && (await fillPending(db, p, Number(p.entry_price), now))) filled++;
     } else {
@@ -137,7 +117,7 @@ async function processTicks(db, pairs, now = new Date()) {
       if (t && (await closePosition(db, p, t.price, t.reason, now))) closed++;
     }
   }
-  return { filled, closed };
+  return { filled, closed, activePairs: [...activePairs] };
 }
 
 // ---- user actions ----------------------------------------------------------
@@ -153,7 +133,10 @@ async function placeOrder(db, userId, input, now = new Date()) {
   if (!direction) throw new OrderError("direction must be long or short");
 
   const q = getQuote(pair);
-  if (!isFresh(q)) throw new OrderError(`No live price for ${pair}. Is the MT5 bridge running?`, 409);
+  const st = Mk.quoteState(pair);
+  if (st === "closed") throw new OrderError(`${pair} market is closed right now`, 409);
+  if (st !== "live") throw new OrderError(`No live price for ${pair}. Is the MT5 bridge running?`, 409);
+  if (!hasSpec(pair)) throw new OrderError(`Contract specs for ${pair} have not arrived from the bridge yet. Try again in a few seconds.`, 409);
   const spec = getSpec(pair);
 
   const num = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
@@ -238,7 +221,7 @@ async function closeManual(db, userId, id, reason = "manual", now = new Date()) 
   const pos = await ownPosition(db, userId, id);
   if (pos.status !== "open") throw new OrderError("Position is not open", 409);
   const q = getQuote(pos.pair);
-  if (!isFresh(q)) throw new OrderError(`No live price for ${pos.pair}. Is the MT5 bridge running?`, 409);
+  if (!isLive(pos.pair) || !hasSpec(pos.pair)) throw new OrderError(`No live price for ${pos.pair} right now (bridge offline or market closed)`, 409);
   const row = await closePosition(db, pos, M.exitFill(pos.direction, q), reason, now);
   if (!row) throw new OrderError("Position was already closed", 409);
   return row;
@@ -250,7 +233,7 @@ async function closeAll(db, userId, now = new Date()) {
   const out = [], skipped = [];
   for (const p of data || []) {
     const q = getQuote(p.pair);
-    if (!isFresh(q)) { skipped.push(p.pair); continue; }
+    if (!isLive(p.pair) || !hasSpec(p.pair)) { skipped.push(p.pair); continue; }
     const row = await closePosition(db, p, M.exitFill(p.direction, q), "exit_all", now);
     if (row) out.push(row);
   }
@@ -265,7 +248,45 @@ async function cancelPending(db, userId, id) {
   return { ok: true };
 }
 
+// Close part of an open position (e.g. take 50% off at 1R). The banked part becomes its own
+// closed row; the original keeps running with the remaining lots and proportional risk.
+async function closePartial(db, userId, id, fraction = 0.5, now = new Date()) {
+  const pos = await ownPosition(db, userId, id);
+  if (pos.status !== "open") throw new OrderError("Position is not open", 409);
+  if (!isLive(pos.pair) || !hasSpec(pos.pair)) throw new OrderError(`No live price for ${pos.pair} right now`, 409);
+  const spec = getSpec(pos.pair);
+  const lots = Number(pos.lots);
+  const part = M.round(Math.floor((lots * fraction) / spec.volume_step + 1e-9) * spec.volume_step, 8);
+  const rest = M.round(lots - part, 8);
+  if (part < spec.volume_min || rest < spec.volume_min) throw new OrderError("Position is too small to split");
+  const px = M.exitFill(pos.direction, getQuote(pos.pair));
+  const pnl = M.round(M.pnlFor(pos.direction, Number(pos.entry_price), px, part, spec), 2);
+  const riskAll = Number(pos.risk_amount) || 0;
+  const riskPart = riskAll * (part / lots);
+  const rPct = Number(pos.risk_percent) || 0;
+  const { data: upd, error: e1 } = await db.from("paper_positions")
+    .update({ lots: rest, risk_amount: M.round(riskAll - riskPart, 2), risk_percent: M.round(rPct * (rest / lots), 3) })
+    .eq("id", id).eq("status", "open").eq("lots", pos.lots).select("*").maybeSingle();
+  if (e1 || !upd) throw new OrderError("Position changed, try again", 409);
+  const row = {
+    user_id: userId, pair: pos.pair, direction: pos.direction, order_type: pos.order_type, status: "closed", lots: part,
+    entry_price: pos.entry_price, stop_loss: pos.stop_loss, take_profit: pos.take_profit, risk_amount: M.round(riskPart, 2),
+    risk_percent: M.round(rPct * (part / lots), 3), checklist_ok: pos.checklist_ok,
+    opened_at: null, // keeps a partial from counting as a new trade against the daily limit
+    closed_at: now.toISOString(), close_price: px, pnl, r_multiple: riskPart > 0 ? M.round(pnl / riskPart, 3) : null, close_reason: "manual",
+  };
+  const { data: closedRow, error: e2 } = await db.from("paper_positions").insert(row).select("*").single();
+  if (e2) throw new OrderError(e2.message, 500);
+  return { closed: closedRow, remaining: upd };
+}
+
+// Move the stop to entry (only allowed when that tightens the stop).
+async function breakeven(db, userId, id) {
+  const pos = await ownPosition(db, userId, id);
+  return modifyLevels(db, userId, id, { stopLoss: Number(pos.entry_price) });
+}
+
 module.exports = {
-  OrderError, setQuotes, setSpecs, getQuote, getSpec, allQuotes, allSpecs, isFresh,
-  getAccount, loadContext, processTicks, placeOrder, modifyLevels, closeManual, closeAll, cancelPending,
+  OrderError, getAccount, loadContext, processTicks, placeOrder, modifyLevels, closeManual, closeAll, cancelPending,
+  closePartial, breakeven, setQuotes, setSpecs,
 };

@@ -2,10 +2,12 @@
 const express = require("express");
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 const engine = require("../lib/paperEngine");
+const mk = require("../lib/market");
 
-const DEFAULT_PAIRS = ["GOLD", "EURUSD", "GBPUSD", "US30Cash", "Nasdaq", "BTCUSD", "GER40Cash"];
+// Streamed by default (your scanner pairs). Everything else streams on demand.
+const DEFAULT_PAIRS = ["GOLD", "EURUSD", "GBPUSD", "USDJPY", "US30Cash", "Nasdaq", "BTCUSD", "GER40Cash"];
 const TFS = ["D1", "H4", "H1", "M15", "M5"];
-const PAIR_RE = /^[A-Za-z0-9._-]{2,20}$/;
+const PAIR_RE = /^[A-Za-z0-9._#&-]{2,24}$/;
 
 function wrap(fn) {
   return async (req, res) => {
@@ -17,22 +19,33 @@ function wrap(fn) {
     }
   };
 }
+const symList = (s) => String(s || "").split(",").map((x) => x.trim()).filter((x) => PAIR_RE.test(x)).slice(0, 60);
 
 function userRouter(db) {
   const r = express.Router();
 
-  r.get("/bootstrap", wrap(async (req, res) => {
-    const { data } = await db.from("scanner_config").select("pairs").eq("user_id", req.user.id).maybeSingle();
-    const pairs = data?.pairs?.length ? data.pairs : DEFAULT_PAIRS;
-    res.json({ pairs, specs: engine.allSpecs(pairs), timeframes: TFS });
+  r.get("/bootstrap", wrap(async (req, res) => res.json({ defaultPairs: DEFAULT_PAIRS, timeframes: TFS })));
+
+  r.get("/instruments", wrap(async (req, res) => {
+    const list = mk.getCatalog();
+    const counts = {};
+    for (const c of list) counts[c.category] = (counts[c.category] || 0) + 1;
+    res.json({ instruments: list, counts, ready: list.length > 0 });
   }));
 
-  r.get("/quotes", wrap(async (req, res) => res.json({ quotes: engine.allQuotes() })));
+  // Asking for quotes also tells the bridge which symbols to stream.
+  r.get("/quotes", wrap(async (req, res) => {
+    const symbols = symList(req.query.symbols);
+    const list = symbols.length ? symbols : DEFAULT_PAIRS;
+    mk.touchSymbols(list);
+    res.json(mk.quotesFor(list));
+  }));
 
   r.get("/candles", wrap(async (req, res) => {
     const pair = String(req.query.pair || ""), tf = String(req.query.timeframe || "");
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 300, 1), 1000);
     if (!PAIR_RE.test(pair) || !TFS.includes(tf)) return res.status(400).json({ error: "Invalid pair or timeframe" });
+    mk.touchCandles(pair, tf);
     const { data, error } = await db.from("market_candles").select("candle_time,open,high,low,close,volume")
       .eq("pair", pair).eq("timeframe", tf).order("candle_time", { ascending: false }).limit(limit);
     if (error) return res.status(500).json({ error: error.message });
@@ -48,6 +61,7 @@ function userRouter(db) {
     q = statuses[0] === "closed" ? q.order("closed_at", { ascending: false }).limit(50) : q.order("created_at", { ascending: false });
     const { data, error } = await q;
     if (error) return res.status(500).json({ error: error.message });
+    mk.touchSymbols((data || []).map((p) => p.pair));
     res.json({ positions: data || [] });
   }));
 
@@ -55,6 +69,8 @@ function userRouter(db) {
   r.patch("/positions/:id", wrap(async (req, res) => res.json({ position: await engine.modifyLevels(db, req.user.id, req.params.id, req.body || {}) })));
   r.post("/positions/close-all", wrap(async (req, res) => res.json(await engine.closeAll(db, req.user.id))));
   r.post("/positions/:id/close", wrap(async (req, res) => res.json({ position: await engine.closeManual(db, req.user.id, req.params.id) })));
+  r.post("/positions/:id/partial", wrap(async (req, res) => res.json(await engine.closePartial(db, req.user.id, req.params.id, Number(req.body?.fraction) || 0.5))));
+  r.post("/positions/:id/breakeven", wrap(async (req, res) => res.json({ position: await engine.breakeven(db, req.user.id, req.params.id) })));
   r.delete("/orders/:id", wrap(async (req, res) => res.json(await engine.cancelPending(db, req.user.id, req.params.id))));
 
   return r;
@@ -67,11 +83,18 @@ function ingestRouter(db) {
   r.post("/ticks", wrap(async (req, res) => {
     const { quotes, specs } = req.body || {};
     if (!Array.isArray(quotes)) return res.status(400).json({ error: "quotes array required" });
-    if (Array.isArray(specs)) engine.setSpecs(specs);
-    const n = engine.setQuotes(quotes);
-    const pairs = quotes.map((q) => q.pair).filter(Boolean);
-    const result = await engine.processTicks(db, pairs).catch((e) => { console.error("[terminal] processTicks:", e.message); return {}; });
-    res.json({ accepted: n, ...result });
+    if (Array.isArray(specs)) mk.setSpecs(specs);
+    const accepted = mk.setQuotes(quotes);
+    const result = await engine.processTicks(db).catch((e) => { console.error("[terminal] processTicks:", e.message); return {}; });
+    // Reply tells the bridge what to stream next.
+    res.json({ accepted, filled: result.filled || 0, closed: result.closed || 0, want: mk.getWants(result.activePairs || []) });
+  }));
+
+  r.post("/catalog", wrap(async (req, res) => {
+    const { symbols, reset } = req.body || {};
+    if (!Array.isArray(symbols)) return res.status(400).json({ error: "symbols array required" });
+    mk.setCatalog(symbols, !!reset);
+    res.json({ total: mk.getCatalog().length });
   }));
 
   r.post("/candles", wrap(async (req, res) => {
@@ -96,7 +119,6 @@ function ingestRouter(db) {
   return r;
 }
 
-// One call from server.js wires everything.
 function mountTerminal(app, { requireAuth, requireScannerKey }, db = supabaseAdmin) {
   app.use("/api/terminal/ingest", requireScannerKey, ingestRouter(db));
   app.use("/api/terminal", requireAuth, userRouter(db));

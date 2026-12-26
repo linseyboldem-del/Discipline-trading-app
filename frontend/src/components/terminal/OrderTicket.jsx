@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { terminalApi } from "../../lib/terminalApi";
-import { entryFill, lotsForRisk, riskPerLot, fmtPrice, fmtMoney } from "../../lib/tradeMath";
+import { entryFill, lotsForRisk, riskPerLot, fmtPrice, fmtMoney, snapToTick } from "../../lib/tradeMath";
 
-export default function OrderTicket({ pair, quote, spec, account, criteriaDone, requireChecklist, prefill, onPlaced, notify }) {
+export default function OrderTicket({ pair, quote, spec, account, criteriaDone, requireChecklist, prefill, atr, external, onDraft, onPlaced, notify }) {
   const [otype, setOtype] = useState("market");
   const [side, setSide] = useState("long");
   const [price, setPrice] = useState("");
@@ -22,6 +22,15 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
     setPrice(prefill.orderType === "market" ? "" : String(prefill.entry));
     setSl(String(prefill.sl)); setTp(String(prefill.tp)); setLotsInput("");
   }, [prefill]);
+
+  // levels dragged on the chart come back here as plain prices
+  useEffect(() => {
+    if (!external || external.pair !== pair) return;
+    setUnit("price");
+    if (external.field === "sl") setSl(String(external.price));
+    if (external.field === "tp") setTp(String(external.price));
+    if (external.field === "entry") setPrice(String(external.price));
+  }, [external]);
 
   const point = spec.tick_size;
   const long = side === "long";
@@ -45,6 +54,30 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
     return { lots, risk, riskPct: (risk / account.balance) * 100, rr, auto };
   }, [account, entry, slP, tpP, riskPct, lotsInput, spec]);
 
+  // tell the chart what to draw (draggable SL / TP / entry lines)
+  useEffect(() => {
+    const money = (p) => (p != null && calc ? calc.lots * riskPerLot(entry, p, spec) : null);
+    onDraft?.(slP == null && tpP == null ? null : {
+      pair, side, otype, entry: otype === "market" ? null : (price === "" ? null : Number(price)),
+      sl: slP, tp: tpP, slMoney: money(slP), tpMoney: money(tpP),
+    });
+  }, [slP, tpP, side, otype, price, calc?.lots, pair]);
+  useEffect(() => () => onDraft?.(null), []);
+
+  // clicking BUY / SELL with no stop yet drops a sensible default on the chart: ATR x1.5 stop, ~2.2R target
+  function pickSide(next) {
+    setSide(next);
+    if (sl === "" && tp === "" && atr > 0) {
+      const ref = otype === "market" ? (quote ? entryFill(next, quote) : NaN) : Number(price);
+      if (!(ref > 0)) return;
+      const d = atr * 1.5, dir = next === "long" ? 1 : -1;
+      const round = (v) => Number(snapToTick(v, spec).toFixed(spec.digits));
+      setUnit("price");
+      setSl(String(round(ref - dir * d)));
+      setTp(String(round(ref + dir * d * 2.2)));
+    }
+  }
+
   const problems = [];
   if (account && !account.tradingAllowed) problems.push(...account.violations);
   if (requireChecklist && !criteriaDone) problems.push("Tick every entry criterion in the Plan tab first");
@@ -54,6 +87,7 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
     else if (calc.rr + 1e-9 < account.minRR) problems.push(`R:R ${calc.rr.toFixed(2)} is below your ${account.minRR} minimum`);
   }
   const ready = !!calc && !!quote && !busy && problems.length === 0;
+  const noQuoteMsg = !quote ? (spec.__missing ? "Waiting for contract specs from the bridge…" : "No live price for this instrument (market closed or bridge offline)") : null;
 
   async function submit() {
     const summary = `${long ? "BUY" : "SELL"} ${calc.lots} ${pair} (${otype}${otype === "market" ? "" : ` @ ${price}`})\nStop ${fmtPrice(slP, spec)}  Target ${fmtPrice(tpP, spec)}\nRisk ${fmtMoney(calc.risk)} (${calc.riskPct.toFixed(2)}%)  R:R ${calc.rr.toFixed(2)}\n\nPaper trade — no real money.`;
@@ -82,10 +116,10 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
       </div>
 
       <div className="tm-sides">
-        <button className={`buy ${long ? "on" : ""}`} onClick={() => setSide("long")}>
+        <button className={`buy ${long ? "on" : ""}`} onClick={() => pickSide("long")}>
           <small>BUY</small><b>{quote ? fmtPrice(quote.ask, spec) : "—"}</b>
         </button>
-        <button className={`sell ${!long ? "on" : ""}`} onClick={() => setSide("short")}>
+        <button className={`sell ${!long ? "on" : ""}`} onClick={() => pickSide("short")}>
           <small>SELL</small><b>{quote ? fmtPrice(quote.bid, spec) : "—"}</b>
         </button>
       </div>
@@ -133,10 +167,11 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
       )}
       {!calc && blocked.length > 0 && <ul className="tm-problems">{blocked.map((p) => <li key={p}>{p}</li>)}</ul>}
 
+      {noQuoteMsg && <ul className="tm-problems"><li>{noQuoteMsg}</li></ul>}
       <button className={`tm-place ${long ? "buy" : "sell"}`} disabled={!ready} onClick={submit}>
         {busy ? "Placing…" : `Place ${long ? "BUY" : "SELL"} ${otype === "market" ? "order" : otype}`}
       </button>
-      <p className="tm-hint">Paper trading: fills at your live broker bid/ask. Nothing is sent to MT5.</p>
+      <p className="tm-hint">Tip: click BUY or SELL to drop a stop and target on the chart, then drag the dashed lines. Paper trading only; nothing is sent to MT5.</p>
     </div>
   );
 }
