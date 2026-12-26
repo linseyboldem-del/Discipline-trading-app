@@ -113,7 +113,12 @@ function getWants(extraSymbols = []) {
   };
 }
 
+let bridgeVer = null, bridgeAt = 0;
+const noteBridge = (v) => { bridgeVer = v || "old"; bridgeAt = Date.now(); };
+const bridgeInfo = () => ({ version: bridgeVer, seenSecAgo: bridgeAt ? Math.round((Date.now() - bridgeAt) / 1000) : null });
+
 module.exports = {
+  noteBridge, bridgeInfo,
   setQuotes, setSpecs, hasSpec, getSpec, getQuote, quoteState, isLive, quotesFor,
   setCatalog, getCatalog, catalogAge, touchSymbols, touchCandles, getWants,
 };

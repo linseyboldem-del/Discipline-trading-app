@@ -4,7 +4,7 @@ import { Search, Star, X } from "lucide-react";
 const CATS = ["Favorites", "All", "Forex", "Indices", "Metals", "Energies", "Crypto", "Stocks", "Other"];
 const MAX_ROWS = 150;
 
-export default function InstrumentPicker({ instruments, counts, ready, favs, onToggleFav, onPick, onClose, current }) {
+export default function InstrumentPicker({ bridge, instruments, counts, ready, favs, onToggleFav, onPick, onClose, current }) {
   const [cat, setCat] = useState(favs.length ? "Favorites" : "Forex");
   const [q, setQ] = useState("");
   const inputRef = useRef(null);
@@ -48,10 +48,19 @@ export default function InstrumentPicker({ instruments, counts, ready, favs, onT
         <div className="tm-plist">
           {!ready && (
             <div className="tm-empty-box">
-              Your broker's instrument list has not arrived yet. Start the Discipline Bridge on your Desktop and keep MetaTrader 5 open; the full list (forex, indices, metals, crypto, stocks) loads within a few seconds.
+              {bridge?.version === "old"
+                ? "Your bridge is running the OLD version, which cannot send the full instrument list. Close the bridge window, copy the new fetch_and_push.py into your python-bridge folder (replace the old one), then start Discipline_Bridge.bat again."
+                : !bridge?.version || bridge.seenSecAgo > 30
+                  ? "The bridge is not sending data. Start Discipline_Bridge.bat on your Desktop and keep MetaTrader 5 open and logged in."
+                  : "Bridge connected. The instrument list is on its way (it can take up to 10 seconds)..."}
             </div>
           )}
-          {ready && rows.length === 0 && <div className="tm-empty-box">{cat === "Favorites" && !q ? "No favourites yet. Click the star next to any instrument." : "No instruments match."}</div>}
+          {q.trim() && !rows.some((i) => i.symbol.toLowerCase() === q.trim().toLowerCase()) && (
+            <div className="tm-prow manual" onClick={() => { onPick(q.trim()); onToggleFav && !favs.includes(q.trim()) && onToggleFav(q.trim()); onClose(); }}>
+              <span /><b>{q.trim()}</b><span className="desc">Use this exact MT5 symbol name and add it to favourites</span><span className="cat">manual</span>
+            </div>
+          )}
+          {ready && rows.length === 0 && !q.trim() && <div className="tm-empty-box">{cat === "Favorites" ? "No favourites yet. Click the star next to any instrument." : "No instruments in this category."}</div>}
           {rows.slice(0, MAX_ROWS).map((i) => (
             <div key={i.symbol} className={`tm-prow ${i.symbol === current ? "cur" : ""}`} onClick={() => { onPick(i.symbol); onClose(); }}>
               <button className={`tm-star ${favs.includes(i.symbol) ? "on" : ""}`} title="Add / remove favourite" onClick={(e) => { e.stopPropagation(); onToggleFav(i.symbol); }}>

@@ -16,7 +16,7 @@ const THEME = {
   up: "#26a69a", down: "#ef5350", buy: "#2f9e5b", sell: "#d9534f", pending: "#d6a53a", signal: "#6ea8fe",
 };
 
-export default function ChartPane({ pair, timeframe, quote, spec, positions = [], signal, draft = null, interactive = false, compact = false, tools = false, onModify, onDraftMove, onAtr, onError }) {
+export default function ChartPane({ pair, timeframe, quote, spec, positions = [], signal, draft = null, interactive = false, compact = false, tools = false, onModify, onDraftMove, onAtr, onUseInOrder, onError }) {
   const boxRef = useRef(null);
   const chartRef = useRef(null);
   const seriesRef = useRef(null);
@@ -252,7 +252,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
   return (
     <div className="tm-chartwrap">
       <div ref={boxRef} className="tm-chart" data-testid={`chart-${pair}`} title={interactive ? "Drag the dashed SL / TP lines to move them" : undefined} />
-      {tools && api && <DrawingLayer chart={api.chart} series={api.series} barsRef={barsRef} tfSec={TF_SEC[timeframe] || 900} pair={pair} digits={spec.digits} />}
+      {tools && api && <DrawingLayer chart={api.chart} series={api.series} barsRef={barsRef} tfSec={TF_SEC[timeframe] || 900} pair={pair} digits={spec.digits} onUseInOrder={onUseInOrder} />}
     </div>
   );
 }

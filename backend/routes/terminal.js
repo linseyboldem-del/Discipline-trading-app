@@ -30,7 +30,7 @@ function userRouter(db) {
     const list = mk.getCatalog();
     const counts = {};
     for (const c of list) counts[c.category] = (counts[c.category] || 0) + 1;
-    res.json({ instruments: list, counts, ready: list.length > 0 });
+    res.json({ instruments: list, counts, ready: list.length > 0, bridge: mk.bridgeInfo() });
   }));
 
   // Asking for quotes also tells the bridge which symbols to stream.
@@ -81,7 +81,8 @@ function ingestRouter(db) {
   const r = express.Router();
 
   r.post("/ticks", wrap(async (req, res) => {
-    const { quotes, specs } = req.body || {};
+    const { quotes, specs, bridge } = req.body || {};
+    mk.noteBridge(bridge);
     if (!Array.isArray(quotes)) return res.status(400).json({ error: "quotes array required" });
     if (Array.isArray(specs)) mk.setSpecs(specs);
     const accepted = mk.setQuotes(quotes);

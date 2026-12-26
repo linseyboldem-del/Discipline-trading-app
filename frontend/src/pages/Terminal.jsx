@@ -162,6 +162,14 @@ export default function Terminal() {
   const doPartial = run((id) => terminalApi.partial(id, 0.5), "Closed 50%");
   const onDraftMove = useCallback((field, price, live) => { setExternal({ pair, field, price, n: live ? undefined : Date.now(), t: Math.random() }); }, [pair]);
   const onModify = async (id, patch) => { await terminalApi.modify(id, patch); await refreshPositions(); notify("Level updated", "good"); };
+  const useInOrder = ({ side, entry, sl, tp }) => {
+    const dec = (v) => Number(Number(v).toFixed(spec.digits));
+    const long = side === "long";
+    const orderType = !quote ? "limit" : Math.abs(entry - (long ? quote.ask : quote.bid)) < spec.tick_size * 10 ? "market" : (long ? entry < quote.ask : entry > quote.bid) ? "limit" : "stop";
+    setPrefill({ pair, direction: side, entry: dec(entry), sl: dec(sl), tp: dec(tp), orderType, n: Date.now() });
+    setTab("order");
+    notify("Drawing sent to the order ticket. Check it, then place the order.", "good");
+  };
   const loadSignal = () => {
     if (!signal) return;
     const near = quote && Math.abs(Number(signal.entry) - quote.bid) < spec.tick_size * 20;
@@ -208,10 +216,18 @@ export default function Terminal() {
 
       <div className="tm-body">
         <div className="tm-main">
+          <div className={`tm-session ${account && !account.tradingAllowed ? "locked" : criteriaDone ? "ready" : "wait"}`}>
+            {account && !account.tradingAllowed
+              ? <>Trading locked: {account.violations[0]}</>
+              : criteriaDone
+                ? <>Session ready: pre-trade checklist complete for {pair}. Trade your plan.</>
+                : <>Pre-trade checklist {checks.filter(Boolean).length}/{PLAN.criteria.length} for {pair}. <button className="tm-link" onClick={() => setTab("plan")}>Open the plan</button></>}
+            {account && <span className="tm-sess-r">Risk {account.maxRiskPct}% per trade · min R:R {account.minRR} · trades {account.tradesUsed}/{account.maxTrades}</span>}
+          </div>
           <div className="tm-chartarea">
             {view === "single" && <div className="tm-axisnote">Chart time = MT5 server time</div>}
             {view === "single" ? (
-              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} draft={draft} interactive tools onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
+              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} draft={draft} interactive tools onUseInOrder={useInOrder} onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
             ) : (
               <div className="tm-grid">
                 {(favs || boot.defaultPairs).slice(0, 12).map((p) => {
@@ -254,7 +270,7 @@ export default function Terminal() {
         </aside>
       </div>
 
-      {pickerOpen && <InstrumentPicker instruments={catalog.instruments} counts={catalog.counts} ready={catalog.ready} favs={favs || []} onToggleFav={toggleFav} onPick={(s) => { setPair(s); setView("single"); }} onClose={() => setPickerOpen(false)} current={pair} />}
+      {pickerOpen && <InstrumentPicker bridge={catalog.bridge} instruments={catalog.instruments} counts={catalog.counts} ready={catalog.ready} favs={favs || []} onToggleFav={toggleFav} onPick={(s) => { setPair(s); setView("single"); }} onClose={() => setPickerOpen(false)} current={pair} />}
       <div className="tm-toasts">{toasts.map((t) => <div key={t.id} className={`tm-toast ${t.kind}`}>{t.msg}</div>)}</div>
     </div>
   );

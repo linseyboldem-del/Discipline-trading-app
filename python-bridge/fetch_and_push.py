@@ -186,7 +186,7 @@ def main():
                     print(f"  ! cannot select {s}: {mt5.last_error()} (check the symbol name in MT5 Market Watch)")
                     selected.add(s)  # do not retry every loop
 
-            payload = {"quotes": collect_ticks(mt5, symbols)}
+            payload = {"quotes": collect_ticks(mt5, symbols), "bridge": "v3"}
             need = set(want.get("needSpecs", [])) | set(fresh)
             if loop_start - last_spec >= SPEC_SECONDS or need:
                 targets = symbols if loop_start - last_spec >= SPEC_SECONDS else [s for s in symbols if s in need]

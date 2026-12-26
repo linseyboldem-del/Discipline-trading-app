@@ -12,6 +12,8 @@ const TOOLS = [
   { id: "hline", label: "Horizontal line", Icon: Minus, pts: 1 },
   { id: "rect", label: "Rectangle", Icon: Square, pts: 2 },
   { id: "fib", label: "Fib retracement", text: "Fib", pts: 2 },
+  { id: "long", label: "Long position (entry / stop / target)", text: "Long", pts: 2, pos: true },
+  { id: "short", label: "Short position (entry / stop / target)", text: "Short", pts: 2, pos: true },
 ];
 const COLORS = ["#f5a623", "#4da3ff", "#e6e9f0", "#3fb37a", "#ef5350", "#b388ff"];
 const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
@@ -19,7 +21,17 @@ const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 const uid = () => Math.random().toString(36).slice(2, 10);
 const load = (pair) => { try { return JSON.parse(localStorage.getItem(`term_draw_${pair}`)) || []; } catch { return []; } };
 
-export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digits }) {
+// long/short position tool: pts[0] = entry, pts[1] = target (right edge), pts[2] = stop (price only)
+function normalizePos(shape) {
+  const [e, tp] = shape.pts;
+  const dist = Math.abs(tp.p - e.p) || 1e-9;
+  const up = shape.type === "long";
+  const target = { t: tp.t, p: e.p + (up ? 1 : -1) * dist };
+  const stop = shape.pts[2] ? shape.pts[2] : { t: e.t, p: e.p - (up ? 1 : -1) * dist / 2 };
+  return { ...shape, pts: [e, target, stop] };
+}
+
+export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digits, onUseInOrder }) {
   const [tool, setTool] = useState("cursor");
   const [color, setColor] = useState(COLORS[0]);
   const [magnet, setMagnet] = useState(true);
@@ -105,7 +117,8 @@ export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digi
   }
 
   // ---- drawing ---------------------------------------------------------------
-  const finish = useCallback((shape) => {
+  const finish = useCallback((raw) => {
+    const shape = raw.type === "long" || raw.type === "short" ? normalizePos(raw) : raw;
     setItems((it) => [...it, shape]);
     setSel(shape.id);
     setDraft(null);
@@ -124,6 +137,7 @@ export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digi
     const d = live.current.draft;
     if (def.pts === 1) { finish({ id: uid(), type: def.id, color: live.current.color, pts: [a] }); return; }
     if (!d) { setDraft({ id: uid(), type: def.id, color: live.current.color, pts: [a, a], downX: pt.x, downY: pt.y, dragged: false }); return; }
+    if (e.shiftKey && (d.type === "trend" || d.type === "ray")) a.p = d.pts[0].p;
     finish({ ...d, pts: [d.pts[0], a], downX: undefined, downY: undefined, dragged: undefined });
   }
   function onOverlayMove(e) {
@@ -132,6 +146,7 @@ export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digi
     const pt = localPoint(e);
     const a = anchorFromXY(Math.min(pt.x, plotW()), pt.y);
     if (!a) return;
+    if (e.shiftKey && (d.type === "trend" || d.type === "ray")) a.p = d.pts[0].p;
     const moved = d.dragged || Math.hypot(pt.x - d.downX, pt.y - d.downY) > 5;
     setDraft({ ...d, pts: [d.pts[0], a], dragged: moved });
   }
@@ -140,6 +155,7 @@ export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digi
     if (!d || !d.dragged) return; // click-click mode: wait for the second click
     const pt = localPoint(e);
     const a = anchorFromXY(Math.min(pt.x, plotW()), pt.y) || d.pts[1];
+    if (e.shiftKey && (d.type === "trend" || d.type === "ray")) a.p = d.pts[0].p;
     finish({ id: d.id, type: d.type, color: d.color, pts: [d.pts[0], a] });
   }
 
@@ -166,6 +182,11 @@ export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digi
       }
       const a = anchorFromXY(Math.min(pt.x, plotW()), pt.y);
       if (!a) return s;
+      if (s.type === "long" || s.type === "short") {
+        if (d.which === 2) return { ...s, pts: s.pts.map((q, i) => (i === 2 ? { t: q.t, p: a.p } : q)) };
+        if (d.which === 1) return { ...s, pts: s.pts.map((q, i) => (i === 1 ? { t: a.t, p: a.p } : q)) };
+      }
+      if (e.shiftKey && (s.type === "trend" || s.type === "ray")) a.p = s.pts[d.which === 0 ? 1 : 0].p;
       return { ...s, pts: s.pts.map((q, i) => (i === d.which ? a : q)) };
     }));
   }
@@ -196,11 +217,34 @@ export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digi
   // ---- render shapes ---------------------------------------------------------
   const W = svgRef.current?.clientWidth || 0;
   const PW = plotW();
-  const shapes = [...items, ...(draft ? [draft] : [])];
+  const shapes = [...items, ...(draft ? [draft.type === "long" || draft.type === "short" ? normalizePos(draft) : draft] : [])];
 
   function renderShape(s) {
     const xy = s.pts.map((p) => ({ x: conv.x(p.t), y: conv.y(p.p) }));
     if (xy.some((q) => q.x == null || q.y == null)) return null;
+    if (s.type === "long" || s.type === "short") {
+      if (s.pts.length < 3) return null;
+      const isSelP = sel === s.id && s !== draft;
+      const [E, T, S] = s.pts, x0 = xy[0].x, x1 = Math.max(xy[1].x, x0 + 20);
+      const yE = xy[0].y, yT = xy[1].y, yS = xy[2].y;
+      const reward = Math.abs(T.p - E.p), risk = Math.abs(E.p - S.p) || 1e-9;
+      const hitP = { fill: "transparent", style: { pointerEvents: tool === "cursor" ? "all" : "none", cursor: "move" }, onPointerDown: (e) => startDrag(e, s.id, "body") };
+      const lbl = { fontSize: 11, fill: "#fff" };
+      return <g key={s.id}>
+        <rect x={x0} y={Math.min(yE, yT)} width={x1 - x0} height={Math.abs(yT - yE)} fill="#3fb37a" fillOpacity={0.22} stroke="#3fb37a" strokeOpacity={isSelP ? 1 : 0.6} />
+        <rect x={x0} y={Math.min(yE, yS)} width={x1 - x0} height={Math.abs(yS - yE)} fill="#ef5350" fillOpacity={0.22} stroke="#ef5350" strokeOpacity={isSelP ? 1 : 0.6} />
+        <line x1={x0} x2={x1} y1={yE} y2={yE} stroke="#d5d9e2" strokeWidth={1.5} />
+        <rect x={x0} y={Math.min(yE, yS, yT)} width={x1 - x0} height={Math.abs(Math.max(yE, yS, yT) - Math.min(yE, yS, yT))} {...hitP} />
+        <text x={x0 + 6} y={yT + (yT < yE ? 14 : -5)} {...lbl}>Target {fmt(T.p)}  (+{fmt(reward)})</text>
+        <text x={x0 + 6} y={yS + (yS > yE ? -5 : 14)} {...lbl}>Stop {fmt(S.p)}  (-{fmt(risk)})</text>
+        <text x={x0 + 6} y={yE - 5} {...lbl} fontWeight="600">{s.type === "long" ? "LONG" : "SHORT"} · {fmt(E.p)} · R:R {(reward / risk).toFixed(2)}</text>
+        {isSelP && <>
+          <circle cx={x0} cy={yE} r={5} fill="#0d1017" stroke="#d5d9e2" strokeWidth={2} style={{ pointerEvents: "all", cursor: "move" }} onPointerDown={(e) => startDrag(e, s.id, "body")} />
+          <circle cx={x1} cy={yT} r={5} fill="#0d1017" stroke="#3fb37a" strokeWidth={2} style={{ pointerEvents: "all", cursor: "nwse-resize" }} onPointerDown={(e) => startDrag(e, s.id, 1)} />
+          <circle cx={x1} cy={yS} r={5} fill="#0d1017" stroke="#ef5350" strokeWidth={2} style={{ pointerEvents: "all", cursor: "ns-resize" }} onPointerDown={(e) => startDrag(e, s.id, 2)} />
+        </>}
+      </g>;
+    }
     const isSel = sel === s.id && s !== draft;
     const hit = { stroke: "transparent", strokeWidth: 14, style: { pointerEvents: tool === "cursor" ? "stroke" : "none", cursor: "move" }, onPointerDown: (e) => startDrag(e, s.id, "body") };
     const common = { stroke: s.color, strokeWidth: isSel ? 2.5 : 1.6, fill: "none" };
@@ -245,6 +289,7 @@ export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digi
     return null;
   }
 
+  const selPos = items.find((i) => i.id === sel && (i.type === "long" || i.type === "short"));
   const drawing = tool !== "cursor";
   return (
     <>
@@ -262,6 +307,7 @@ export default function DrawingLayer({ chart, series, barsRef, tfSec, pair, digi
           </button>
         ))}
         <i className="tm-sep" />
+        <button title="Send the selected long/short drawing to the order ticket" disabled={!selPos} onClick={() => selPos && onUseInOrder?.({ side: selPos.type, entry: selPos.pts[0].p, tp: selPos.pts[1].p, sl: selPos.pts[2].p })}><span className="tm-tooltxt">→&#8201;Ord</span></button>
         <button className={magnet ? "on" : ""} title="Magnet: snap to candle highs/lows/open/close" onClick={() => setMagnet(!magnet)}><Magnet size={16} /></button>
         <button title="Delete selected drawing (Del)" disabled={!sel} onClick={() => { setItems(items.filter((s) => s.id !== sel)); setSel(null); }}><Trash2 size={16} /></button>
         <button title="Remove all drawings on this chart" disabled={!items.length} onClick={() => window.confirm("Remove all drawings on this chart?") && (setItems([]), setSel(null))}><Eraser size={16} /></button>
