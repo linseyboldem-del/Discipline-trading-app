@@ -2,17 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { LineStyle } from "lightweight-charts";
 import { computeSlot } from "../../lib/indicators";
 
-// Draws the active indicator slots on the chart: line series, price levels, markers and shaded zones.
+// Draws the active indicator slots on the chart: line series, price levels, markers, shaded zones,
+// horizontal segments, text labels, projected paths and a small dashboard panel.
 export default function IndicatorLayer({ chart, series, barsRef, slots }) {
   const [res, setRes] = useState([]);
+  const [dashOpen, setDashOpen] = useState(() => { try { return localStorage.getItem("term_dash_open") !== "0"; } catch { return true; } });
+  const flipDash = () => setDashOpen((v) => { try { localStorage.setItem("term_dash_open", v ? "0" : "1"); } catch { /* ignore */ } return !v; });
   const lineRefs = useRef(new Map());
   const levelRefs = useRef([]);
   const sigRef = useRef("");
-  const svgRef = useRef(null);
   const zonesRef = useRef([]);
   const segsRef = useRef([]);
+  const textsRef = useRef([]);
+  const pathsRef = useRef([]);
+  const dotsRef = useRef([]);
 
-  // recompute when bars or settings change (cheap: a few hundred bars)
   useEffect(() => {
     const run = () => {
       const bars = barsRef.current || [];
@@ -29,7 +33,6 @@ export default function IndicatorLayer({ chart, series, barsRef, slots }) {
 
   useEffect(() => {
     if (!chart || !series) return;
-    // lines
     const want = new Set();
     res.forEach((r, i) => r.lines.forEach((ln) => {
       const key = `${i}:${ln.key}`; want.add(key);
@@ -43,13 +46,16 @@ export default function IndicatorLayer({ chart, series, barsRef, slots }) {
       s.setData(ln.data);
     }));
     for (const [k, s] of [...lineRefs.current]) if (!want.has(k)) { try { chart.removeSeries(s); } catch { /* gone */ } lineRefs.current.delete(k); }
-    // levels
     levelRefs.current.forEach((l) => { try { series.removePriceLine(l); } catch { /* gone */ } });
     levelRefs.current = res.flatMap((r) => r.levels).map((l) => series.createPriceLine({ price: l.price, color: l.color, lineWidth: 1, lineStyle: l.style === 1 ? LineStyle.Solid : LineStyle.Dashed, axisLabelVisible: true, title: l.title }));
-    // markers
     try { series.setMarkers(res.flatMap((r) => r.markers).map(({ time, position, shape, color, text }) => ({ time, position, shape, color, text })).sort((a, b) => a.time - b.time)); } catch { /* ignore */ }
     zonesRef.current = res.flatMap((r) => r.zones);
     segsRef.current = res.flatMap((r) => r.segments || []);
+    textsRef.current = res.flatMap((r) => r.texts || []);
+    pathsRef.current = res.flatMap((r) => r.paths || []);
+    dotsRef.current = res.flatMap((r) => r.dots || []);
+    // leave room on the right for projected paths
+    try { chart.timeScale().applyOptions({ rightOffset: res.some((r) => r.future) ? 55 : 8 }); } catch { /* ignore */ }
   }, [res, chart, series]);
 
   useEffect(() => () => {
@@ -59,45 +65,73 @@ export default function IndicatorLayer({ chart, series, barsRef, slots }) {
     try { series.setMarkers([]); } catch { /* gone */ }
   }, [chart, series]);
 
-  // zones follow the chart as you scroll and zoom
+  // redraw when the chart moves
   const [, tick] = useState(0);
   useEffect(() => {
     let raf, last = "";
     const loop = () => {
-      const w = chart.timeScale().width?.() ?? 0;
-      const sig = segsRef.current.map((z) => series.priceToCoordinate(z.price)).join(",") + "#" + zonesRef.current.map((z) => [chart.timeScale().timeToCoordinate(z.t1), series.priceToCoordinate(z.top), series.priceToCoordinate(z.bottom)].join(",")).join("|") + "|" + w;
+      const ts = chart.timeScale(), bars = barsRef.current || [], lt = bars.length ? bars[bars.length - 1].time : 0;
+      const sig = [ts.width?.() ?? 0, ts.timeToCoordinate(lt), ts.options?.().barSpacing, ts.getVisibleRange?.()?.from, series.priceToCoordinate(bars.length ? bars[bars.length - 1].close : 0), segsRef.current.length, textsRef.current.length].join("|");
       if (sig !== last) { last = sig; tick((n) => n + 1); }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [chart, series]);
+  }, [chart, series, barsRef]);
 
-  const ts = chart.timeScale(), width = ts.width?.() ?? 0;
+  const ts = chart.timeScale(), width = ts.width?.() ?? 0, vis = ts.getVisibleRange?.(), bars = barsRef.current || [];
+  const bsp = ts.options?.().barSpacing ?? 6;
+  const xLast = bars.length ? ts.timeToCoordinate(bars[bars.length - 1].time) : null;
+  const left = vis?.from ?? 0;
+  // x of a bar time (t) or of "o bars after the last candle"; undefined start = left edge, undefined end = right edge
+  const X = (t, o, edge) => {
+    if (o != null) return xLast == null ? null : xLast + o * bsp;
+    if (t == null) return edge === "l" ? 0 : width;
+    const x = ts.timeToCoordinate(t);
+    if (x != null) return x;
+    return t < left ? (edge === "l" ? 0 : null) : edge === "l" ? null : width;
+  };
+  const Y = (p) => series.priceToCoordinate(p);
+
   const rects = zonesRef.current.map((z, i) => {
-    const y1 = series.priceToCoordinate(z.top), y2 = series.priceToCoordinate(z.bottom);
-    let x1 = ts.timeToCoordinate(z.t1);
-    if (y1 == null || y2 == null) return null;
-    if (x1 == null) x1 = z.t1 < (ts.getVisibleRange()?.from ?? 0) ? 0 : null;
-    if (x1 == null) return null;
-    let x2 = z.t2 == null ? width : ts.timeToCoordinate(z.t2);
-    if (x2 == null) x2 = z.t2 < (ts.getVisibleRange()?.from ?? 0) ? null : width;
-    if (x2 == null || x2 <= x1) return null;
-    return <g key={i}><rect x={x1} y={Math.min(y1, y2)} width={x2 - x1} height={Math.max(Math.abs(y2 - y1), 1)} fill={z.color} fillOpacity="0.16" stroke={z.color} strokeOpacity="0.55" strokeWidth="1" />
-      {z.label && <text x={x1 + 4} y={Math.min(y1, y2) + 11} fontSize="10" fill={z.color} fillOpacity="0.9">{z.label}</text>}</g>;
+    const y1 = Y(z.top), y2 = Y(z.bottom); if (y1 == null || y2 == null) return null;
+    const x1 = X(z.t1, z.o1, "l"), x2 = X(z.t2, z.o2, "r"); if (x1 == null || x2 == null || x2 <= x1) return null;
+    return <g key={i}><rect x={x1} y={Math.min(y1, y2)} width={x2 - x1} height={Math.max(Math.abs(y2 - y1), 1)} fill={z.color} fillOpacity={z.fill ?? 0.16} stroke={z.color} strokeOpacity="0.55" strokeWidth="1" />
+      {z.label && <text x={x1 + 4} y={Math.min(y1, y2) + 11} fontSize="10" fill={z.color} fillOpacity="0.95">{z.label}</text>}</g>;
   });
-  const vis = ts.getVisibleRange?.();
   const lines = segsRef.current.map((sg, i) => {
-    const y = series.priceToCoordinate(sg.price); if (y == null) return null;
-    let x1 = sg.t1 == null ? 0 : ts.timeToCoordinate(sg.t1);
-    if (x1 == null) x1 = vis && sg.t1 < vis.from ? 0 : null;
-    if (x1 == null) return null;
-    let x2 = sg.t2 == null ? width : ts.timeToCoordinate(sg.t2);
-    if (x2 == null) x2 = vis && sg.t2 < vis.from ? null : width;
-    if (x2 == null || x2 < x1) return null;
-    const dash = sg.style === 2 ? "6 4" : sg.style === 3 ? "2 3" : undefined;
-    const lab = sg.text ? (sg.left ? <text x={Math.max(x1, 0) + 4} y={y - 3} fontSize="10" fill={sg.color} fillOpacity={sg.opacity ?? 1}>{sg.text}</text> : <text x={x2 - 4} y={y - 3} fontSize="10" textAnchor="end" fill={sg.color} fillOpacity={sg.opacity ?? 1}>{sg.text}</text>) : null;
-    return <g key={"s" + i}><line x1={x1} x2={x2} y1={y} y2={y} stroke={sg.color} strokeWidth={sg.width || 1} strokeDasharray={dash} strokeOpacity={sg.opacity ?? 1} />{lab}</g>;
+    const y = Y(sg.price); if (y == null) return null;
+    const x1 = X(sg.t1, sg.o1, "l"), x2 = X(sg.t2, sg.o2, "r"); if (x1 == null || x2 == null || x2 < x1) return null;
+    const dash = sg.style === 2 ? "6 4" : sg.style === 3 ? "2 3" : undefined, op = sg.opacity ?? 1;
+    let lab = null;
+    if (sg.text) {
+      const tw = sg.text.length * 5.6 + 8;
+      lab = sg.chip
+        ? <g><rect x={x2 - tw - 2} y={y - 8} width={tw} height={14} rx="3" fill={sg.color} fillOpacity="0.9" /><text x={x2 - 6} y={y + 2.5} fontSize="10" textAnchor="end" fill="#0b1220" fontWeight="600">{sg.text}</text></g>
+        : <text x={x2 - 4} y={y - 3} fontSize="10" textAnchor="end" fill={sg.color} fillOpacity={op}>{sg.text}</text>;
+    }
+    return <g key={"s" + i}><line x1={x1} x2={x2} y1={y} y2={y} stroke={sg.color} strokeWidth={sg.width || 1} strokeDasharray={dash} strokeOpacity={op} />{lab}</g>;
   });
-  return <svg ref={svgRef} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 3 }}>{rects}{lines}</svg>;
+  const paths = pathsRef.current.map((pa, i) => {
+    const pts = pa.pts.map((q) => [X(null, q.o, "r"), Y(q.price)]); if (pts.some((q) => q[0] == null || q[1] == null)) return null;
+    return <line key={"p" + i} x1={pts[0][0]} y1={pts[0][1]} x2={pts[1][0]} y2={pts[1][1]} stroke={pa.color} strokeWidth="2" strokeDasharray="6 4" />;
+  });
+  const dots = dotsRef.current.map((d, i) => { const x = X(null, d.o, "r"), y = Y(d.price); if (x == null || y == null) return null; return <g key={"d" + i}><circle cx={x} cy={y} r="8" fill={d.color} /><text x={x} y={y + 3.5} fontSize="10" textAnchor="middle" fill="#fff" fontWeight="700">{d.text}</text></g>; });
+  const texts = textsRef.current.map((tx, i) => {
+    const x = tx.o != null ? X(null, tx.o, "r") : ts.timeToCoordinate(tx.time), y = Y(tx.price); if (x == null || y == null || x < -20 || x > width + 20) return null;
+    const dy = tx.pos === "below" ? 11 : -4, anchor = tx.o != null ? "start" : "middle", tw = tx.text.length * 5.4 + 6;
+    return <g key={"t" + i}>{tx.bg && <rect x={x - tw / 2} y={y + dy - 9} width={tw} height={12} rx="3" fill={tx.bg} />}<text x={x} y={y + dy} fontSize="9" fontWeight={tx.bg ? 700 : 600} textAnchor={anchor} fill={tx.color}>{tx.text}</text></g>;
+  });
+  const panels = res.map((r) => r.panel).filter(Boolean);
+  return (
+    <>
+      <svg style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 3 }}>{rects}{lines}{paths}{texts}{dots}</svg>
+      {panels.map((pn, i) => (
+        <div key={i} className="tm-dash" style={{ top: 44 + i * 4 }}>
+          <div className="tm-dash-h" onClick={flipDash} title="Click to show / hide the dashboard">{pn.title} {dashOpen ? "▾" : "▸"}</div>
+          {dashOpen && pn.rows.map((r, k) => <div key={k} className="tm-dash-r"><span>{r[0]}</span><b style={{ color: r[2] }}>{r[1]}</b></div>)}
+        </div>
+      ))}
+    </>
+  );
 }

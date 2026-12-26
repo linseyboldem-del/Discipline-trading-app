@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { pnlFor, exitFill, fmtPrice, fmtMoney, fmtSigned } from "../../lib/tradeMath";
 
 function dur(from) {
@@ -11,6 +12,8 @@ function dur(from) {
 
 export default function PositionsPanel({ account, open, pending, closed, quotes, specs, onClose, onCloseAll, onCancel, onSelect, onBreakeven, onPartial }) {
   const [tab, setTab] = useState("open");
+  const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem("term_pos_collapsed") === "1"; } catch { return false; } });
+  const toggle = (v) => { setCollapsed(v); try { localStorage.setItem("term_pos_collapsed", v ? "1" : "0"); } catch { /* ignore */ } };
   const rows = tab === "open" ? open : tab === "pending" ? pending : closed;
   const live = (p) => {
     const q = quotes[p.pair];
@@ -19,13 +22,14 @@ export default function PositionsPanel({ account, open, pending, closed, quotes,
   const cls = (n) => (n == null ? "" : n >= 0 ? "up" : "down");
 
   return (
-    <div className="tm-bottom">
+    <div className={"tm-bottom" + (collapsed ? " collapsed" : "")}>
       <div className="tm-bottom-bar">
         <div className="tm-tabs">
           {[["open", `Open Positions (${open.length})`], ["pending", `Pending Orders (${pending.length})`], ["closed", "Closed Positions"]].map(([k, l]) => (
-            <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>
+            <button key={k} className={tab === k ? "on" : ""} onClick={() => { setTab(k); if (collapsed) toggle(false); }}>{l}</button>
           ))}
         </div>
+        <button className="tm-collapse" title={collapsed ? "Expand positions" : "Minimise positions to give the chart more room"} onClick={() => toggle(!collapsed)}>{collapsed ? <ChevronUp size={15} /> : <ChevronDown size={15} />}</button>
         {account && (
           <div className="tm-stats">
             <div><span>Balance</span><b>{fmtMoney(account.balance)}</b></div>
@@ -38,7 +42,7 @@ export default function PositionsPanel({ account, open, pending, closed, quotes,
         )}
       </div>
 
-      <div className="tm-table-wrap">
+      {!collapsed && <div className="tm-table-wrap">
         <table className="tm-table">
           <thead>
             <tr>
@@ -77,7 +81,7 @@ export default function PositionsPanel({ account, open, pending, closed, quotes,
             })}
           </tbody>
         </table>
-      </div>
+      </div>}
     </div>
   );
 }

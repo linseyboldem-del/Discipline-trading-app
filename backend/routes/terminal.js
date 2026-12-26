@@ -44,11 +44,19 @@ function userRouter(db) {
 
   r.get("/candles", wrap(async (req, res) => {
     const pair = String(req.query.pair || ""), tf = String(req.query.timeframe || "");
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 300, 1), 1000);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 300, 1), 5000);
     if (!PAIR_RE.test(pair) || !TFS.includes(tf)) return res.status(400).json({ error: "Invalid pair or timeframe" });
     mk.touchCandles(pair, tf);
-    const { data, error } = await db.from("market_candles").select("candle_time,open,high,low,close,volume")
-      .eq("pair", pair).eq("timeframe", tf).order("candle_time", { ascending: false }).limit(limit);
+    // PostgREST returns at most 1000 rows per request, so deeper history is read in pages
+    let data = [], error = null;
+    for (let from = 0; from < limit; from += 1000) {
+      const to = Math.min(from + 999, limit - 1);
+      const r2 = await db.from("market_candles").select("candle_time,open,high,low,close,volume")
+        .eq("pair", pair).eq("timeframe", tf).order("candle_time", { ascending: false }).range(from, to);
+      if (r2.error) { error = r2.error; break; }
+      data = data.concat(r2.data || []);
+      if ((r2.data || []).length < to - from + 1) break;
+    }
     if (error) return res.status(500).json({ error: error.message });
     res.json({ candles: (data || []).reverse() });
   }));

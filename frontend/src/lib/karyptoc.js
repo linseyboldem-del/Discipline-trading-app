@@ -361,6 +361,10 @@ export function ictSmc(bars, p) {
   const obs = [], fvgs = [], ifvgs = [], bosSegs = [];
   let bullSeq = 0, bullSweepBar = 0, bullMssBar = 0, bullZoneBar = 0, bullSwept = null, bearSeq = 0, bearSweepBar = 0, bearMssBar = 0, bearZoneBar = 0, bearSwept = null, bullSrc = "", bearSrc = "";
   const sigs = [];
+  const texts = (out.texts = []);
+  const hhP = pivots(bars.map((b) => b.high), p.hhLen, true), hhL = pivots(bars.map((b) => b.low), p.hhLen, false), lqP = pivots(bars.map((b) => b.high), 3, true), lqL = pivots(bars.map((b) => b.low), 3, false);
+  let lstPH = null, lstPL = null, trailTop = null, trailTopT = null, trailBot = null, trailBotT = null, dashScores = [0, 0], upCntLast = 0;
+  const lqHi = [], lqLo = [], lqDone = [], turns = [], pj = { sh: null, sl: null, bh: null, bl: null, bias: 0, step: 1 };
   const dbg = { ssl: 0, bsl: 0, mss: 0, st2: 0, st3: 0, retest: 0, confirm: 0, gradeFail: 0 };
 
   const parts = (i, bull, h, l, dispAtr, isFvg, htfUp, hc) => {
@@ -439,6 +443,48 @@ export function ictSmc(bars, p) {
     const inBullOb = bestBullObL != null, inBearOb = bestBearObH != null;
 
     // ── signal engine
+    // ── HH/HL/LH/LL labels
+    if (hhP[i] != null) { const tag = lstPH == null ? "H" : hhP[i] > lstPH ? "HH" : "LH"; if (p.showHhll) texts.push({ time: bars[i - p.hhLen].time, price: hhP[i], text: tag, color: tag === "HH" ? "#22C55E" : "#EF4444", pos: "above" }); lstPH = hhP[i]; }
+    if (hhL[i] != null) { const tag = lstPL == null ? "L" : hhL[i] > lstPL ? "HL" : "LL"; if (p.showHhll) texts.push({ time: bars[i - p.hhLen].time, price: hhL[i], text: tag, color: tag === "HL" ? "#22C55E" : "#EF4444", pos: "below" }); lstPL = hhL[i]; }
+    // ── liquidity lines at minor highs/lows
+    if (p.showLiq) {
+      if (lqP[i] != null) { lqHi.push({ v: lqP[i], t1: bars[i - 3].time }); if (lqHi.length > p.liqMax) lqHi.shift(); }
+      if (lqL[i] != null) { lqLo.push({ v: lqL[i], t1: bars[i - 3].time }); if (lqLo.length > p.liqMax) lqLo.shift(); }
+      for (let k = lqHi.length - 1; k >= 0; k--) if (H(i) > lqHi[k].v) { lqDone.push({ ...lqHi[k], t2: time, hi: true }); texts.push({ time, price: lqHi[k].v, text: "$", color: "#EF4444", pos: "above" }); lqHi.splice(k, 1); }
+      for (let k = lqLo.length - 1; k >= 0; k--) if (L(i) < lqLo[k].v) { lqDone.push({ ...lqLo[k], t2: time, hi: false }); texts.push({ time, price: lqLo[k].v, text: "$", color: "#22C55E", pos: "below" }); lqLo.splice(k, 1); }
+    }
+    // ── strong / weak high & low trail
+    if (trailTop == null || H(i) > trailTop) { trailTop = H(i); trailTopT = time; } if (trailBot == null || L(i) < trailBot) { trailBot = L(i); trailBotT = time; }
+    if (swBullBos && !swBullChoch) { trailBot = L(i); trailBotT = time; } if (swBearBos && !swBearChoch) { trailTop = H(i); trailTopT = time; }
+    // ── HTF agreement count and EMA x VWAP swing-turn signals
+    const upc = (b4(i) > 0 ? 1 : 0) + (bD(i) > 0 ? 1 : 0) + (b1(i) > 0 ? 1 : 0); upCntLast = upc;
+    if (p.turn && i > p.turnLb * 3 && eF[i - 1] != null && eS[i - 1] != null && eF[i] != null && eS[i] != null) {
+      const w = p.turnLb * 3; let lo = Infinity, loI = i, hi = -Infinity, hiI = i;
+      for (let j = i - w + 1; j <= i; j++) { if (L(j) <= lo) { lo = L(j); loI = j; } if (H(j) >= hi) { hi = H(j); hiI = j; } }
+      const up2 = eF[i - 1] <= eS[i - 1] && eF[i] > eS[i], dn2 = eF[i - 1] >= eS[i - 1] && eF[i] < eS[i], vwOn = p.useVwap && num(vw[i]);
+      const bufT = a * (gold ? p.slBuf : 0.3), minT = a * (gold ? p.minRisk : 0.1);
+      if (up2 && loI - i >= -p.turnLb && loI - i <= -1 && (!vwOn || C(i) > vw[i])) { const rsk = Math.max(C(i) - (lo - bufT), minT), withH = upc >= 2; turns.push({ dir: 1, i, entry: C(i), sl: C(i) - rsk, risk: rsk, finalR: withH ? p.tpAligned : p.tpCounter, withHtf: withH }); }
+      if (dn2 && hiI - i >= -p.turnLb && hiI - i <= -1 && (!vwOn || C(i) < vw[i])) { const rsk = Math.max(hi + bufT - C(i), minT), withH = upc <= 1; turns.push({ dir: -1, i, entry: C(i), sl: C(i) + rsk, risk: rsk, finalR: withH ? p.tpAligned : p.tpCounter, withHtf: withH }); }
+    }
+    // ── projected path state (locked until a zone is invalidated)
+    {
+      const rngHi = Math.max(...bars.slice(Math.max(0, i - 49), i + 1).map((x) => x.high)), rngLo = Math.min(...bars.slice(Math.max(0, i - 49), i + 1).map((x) => x.low));
+      const bearInv = pj.sh != null && C(i) > pj.sh, bullInv = pj.bl != null && C(i) < pj.bl;
+      const dirBull = p.projBias === 1 || (p.projBias === 0 && pj.bias === 1), eqLock = pj.sh != null && pj.bl != null ? (pj.sh + pj.bl) / 2 : null;
+      if (pj.sh != null && pj.bh != null) {
+        if (pj.step === 1 && (dirBull ? L(i) <= pj.bh : H(i) >= pj.sl)) pj.step = 2;
+        else if (pj.step === 2 && (dirBull ? H(i) >= pj.sl : L(i) <= pj.bh)) pj.step = 3;
+        else if (pj.step === 3 && (dirBull ? L(i) <= eqLock : H(i) >= eqLock)) pj.step = 4;
+      }
+      if (p.proj && (pj.sh == null || pj.bh == null || bearInv || bullInv || pj.step >= 4)) {
+        let sh = null, sl2 = null, bh = null, bl2 = null;
+        for (const z of [...obs, ...fvgs]) { if (z.end != null) continue; if (!z.bull && z.l > C(i) && (sl2 == null || z.l < sl2)) { sl2 = z.l; sh = z.h; } if (z.bull && z.h < C(i) && (bh == null || z.h > bh)) { bh = z.h; bl2 = z.l; } }
+        if (sl2 == null) { sh = Math.max(rngHi, C(i) + a); sl2 = sh - a * 0.6; }
+        if (bh == null) { bl2 = Math.min(rngLo, C(i) - a); bh = bl2 + a * 0.6; }
+        const bs = (swTrend ? 1 : -1) + (upc >= 2 ? 1 : -1) + (eF[i] > eS[i] ? 1 : -1);
+        pj.sh = sh; pj.sl = sl2; pj.bh = bh; pj.bl = bl2; pj.bias = bs > 0 ? 1 : -1; pj.step = 1;
+      }
+    }
     if (!p.signals) continue;
     const lb = Math.max(Math.min(Math.round(p.sweepBase * Math.max(Math.min((atr50[i] ?? a) / (a + 1e-10), 2), 0.5)), 40), 5);
     // NOTE: the Pine script takes highest/lowest(lb)[1], a window that still contains the candle being tested, so its
@@ -465,9 +511,10 @@ export function ictSmc(bars, p) {
     const bullConfirm = bullRetest && (bullEng || (C(i) > O(i) && lowW >= body(i) * 0.2)) && (zm1 == null || C(i) >= zm1), bearConfirm = bearRetest && (bearEng || (C(i) < O(i) && upW >= body(i) * 0.2)) && (zm2 == null || C(i) <= zm2);
     if (bullConfirm || bearConfirm) dbg.confirm++;
     const up = (b4(i) === 1 ? 1 : 0) + (bD(i) === 1 ? 1 : 0) + (b1(i) === 1 ? 1 : 0), dn = (b4(i) === -1 ? 1 : 0) + (bD(i) === -1 ? 1 : 0) + (b1(i) === -1 ? 1 : 0);
-    const vwOk = num(vw[i]), emaBull = eF[i] > eS[i], emaBear = eF[i] < eS[i];
+    const vwOk = !!p.useVwap && num(vw[i]), emaBull = eF[i] > eS[i], emaBear = eF[i] < eS[i];
     const sBull = () => (up === 3 ? 4 : up >= 2 ? 2 : up >= 1 ? 1 : 0) + (sslSweep ? 2 + (bw > a * 0.3 ? 1 : 0) : 0) + (mssBull ? 3 : swBullChoch || inBullChoch ? 2 : swBullBos ? 1 : 0) + (inBullFvgValid ? 1 + (bullFvgStr ? 1 : 0) : inBullIfvg ? 1 : 0) + (inBullOb ? 1 : 0) + (swTrend ? 2 : 0) + (emaBull ? 1 : 0) + (vwOk && C(i) > vw[i] ? 1 : 0) + (psyNear(L(i), Math.max(a * 0.35, 0.6)) ? 1 : 0);
     const sBear = () => (dn === 3 ? 4 : dn >= 2 ? 2 : dn >= 1 ? 1 : 0) + (bslSweep ? 2 + (sw2 > a * 0.3 ? 1 : 0) : 0) + (mssBear ? 3 : swBearChoch || inBearChoch ? 2 : swBearBos ? 1 : 0) + (inBearFvgValid ? 1 + (bearFvgStr ? 1 : 0) : inBearIfvg ? 1 : 0) + (inBearOb ? 1 : 0) + (!swTrend ? 2 : 0) + (emaBear ? 1 : 0) + (vwOk && C(i) < vw[i] ? 1 : 0) + (psyNear(H(i), Math.max(a * 0.35, 0.6)) ? 1 : 0);
+    if (i === n - 1) dashScores = [sBull(), sBear()];
     const gradeOf = (s) => (s >= 16 ? "A+" : s >= 12 ? "A" : s >= 8 ? "B" : s >= 4 ? "C" : "–"), okG = (g) => g === "A+" || g === "A" || (p.showBC && (g === "B" || g === "C"));
     const buf = a * (gold ? p.slBuf : 0.3), minRisk = a * (gold ? p.minRisk : 0.1);
     for (const dir of [1, -1]) {
@@ -504,31 +551,99 @@ export function ictSmc(bars, p) {
     for (let r = 1; r <= p.tpCount; r++) { const px = s.entry + s.dir * s.risk * r; out.segments.push({ t1, t2, price: px, color: col, style: 2, opacity: r <= s.finalR ? 1 : 0.4, text: `TP${r} ${fmt(px)}` }); }
     if (hit) out.markers.push({ time: bars[endI].time, position: s.dir === 1 ? "aboveBar" : "belowBar", shape: "circle", color: hit === "tp" ? "#22C55E" : "#EF4444", text: hit === "tp" ? `✓ +${s.finalR}R` : "✗ -1R" });
   }
-  // lines
+  // lines (same colours as the TradingView script)
   const mk = (arr) => arr.map((v, i) => ({ time: bars[i].time, value: v }));
-  if (p.showEma) out.lines.push(lineOf("ef", "#f5b842", 1, mk(eF)), lineOf("es", "#38bdf8", 1, mk(eS)));
-  if (p.showEmaSlow) out.lines.push(lineOf("et", "#fb923c", 1, mk(eT)), lineOf("eb", "#a78bfa", 2, mk(eB)));
-  if (p.showVwap) out.lines.push(lineOf("vw", "#2dd4bf", 1, mk(vw), 2));
-  // PDH/PDL/PWH/PWL
+  const useVw = !!p.useVwap;
+  if (useVw && p.showVwap) out.lines.push(lineOf("vw", "#F59E0B", 2, mk(vw)));
+  if (p.showEma) out.lines.push(lineOf("ef", "#38BDF8", 1, mk(eF)), lineOf("es", "#F472B6", 1, mk(eS)));
+  if (p.showEmaSlow) out.lines.push(lineOf("et", "#A3A3A3", 1, mk(eT)), lineOf("eb", "#E5E7EB", 2, mk(eB)));
+  const price = C(n - 1), atrL = A(n - 1);
+  // PDH / PDL / PWH / PWL
   if (p.showPd && n > 2) {
-    const pd = prevDayAt(bars)(n - 1); if (pd) out.levels.push({ price: pd.h, color: "#fb7185", title: "PDH", style: 2 }, { price: pd.l, color: "#fb7185", title: "PDL", style: 2 });
-    const wk = bucketKey(bars[n - 1].time, WEEK), prevW = bars.filter((b) => bucketKey(b.time, WEEK) === wk - WEEK); if (prevW.length) out.levels.push({ price: Math.max(...prevW.map((b) => b.high)), color: "#fbbf24", title: "PWH", style: 1 }, { price: Math.min(...prevW.map((b) => b.low)), color: "#fbbf24", title: "PWL", style: 1 });
+    const pd = prevDayAt(bars)(n - 1), wk = bucketKey(bars[n - 1].time, WEEK), prevW = bars.filter((b) => bucketKey(b.time, WEEK) === wk - WEEK);
+    const add = (v, col, w, t) => out.segments.push({ t1: null, t2: null, price: v, color: col, width: w, opacity: 0.85, text: `${t} ${fmt(v)}` });
+    if (pd) { add(pd.h, "#EF4444", 1, "PDH"); add(pd.l, "#22C55E", 1, "PDL"); }
+    if (prevW.length) { add(Math.max(...prevW.map((b) => b.high)), "#EF4444", 2, "PWH"); add(Math.min(...prevW.map((b) => b.low)), "#22C55E", 2, "PWL"); }
   }
   // psychological (round-number) levels — same options as the TradingView inputs
   if (p.showPsy) {
-    const sl = bars.slice(-p.psyLook), lo = Math.min(...sl.map((b) => b.low)), hi = Math.max(...sl.map((b) => b.high)), px = bars[n - 1].close, first = sl[0].time;
+    const sl = bars.slice(-p.psyLook), lo = Math.min(...sl.map((b) => b.low)), hi = Math.max(...sl.map((b) => b.high)), px = price, first = sl[0].time;
     const base = p.psyMicroOn ? p.psyMicro : p.psy, isMul = (v, st) => Math.abs(v / st - Math.round(v / st)) < 1e-6;
-    const around = p.psyMode === 1, from = around ? px - p.psyCount * p.psy : lo - p.psy, to = around ? px + p.psyCount * p.psy : hi + p.psy, items = [];
-    for (let v = Math.ceil(from / base) * base; v <= to; v += base) {
+    const around = p.psyMode === 1, from = around ? px - p.psyCount * p.psy : Math.min(lo, px) - p.psy, to = around ? px + p.psyCount * p.psy : Math.max(hi, px) + p.psy, items = [];
+    for (let v = Math.ceil(from / base) * base, g = 0; v <= to && g < 5000; v += base, g++) {
       const kind = isMul(v, p.psyMajor) ? "maj" : isMul(v, p.psyMid) ? "mid" : isMul(v, p.psy) ? "min" : "mic";
       if ((kind === "maj" && !p.psyMajorOn) || (kind === "mid" && !p.psyMidOn) || (kind === "min" && !p.psyMinorOn) || (kind === "mic" && !p.psyMicroOn)) continue;
       items.push({ v, kind });
     }
     items.sort((x, y) => Math.abs(x.v - px) - Math.abs(y.v - px));
     for (const { v, kind } of items.slice(0, p.psyMaxLv)) {
-      const st = { maj: ["#A78BFA", 0, 0.8], mid: ["#A78BFA", 2, 0.5], min: ["#60A5FA", 2, 0.4], mic: ["#94A3B8", 2, 0.3] }[kind];
-      out.segments.push({ t1: first, t2: null, price: v, color: st[0], width: kind === "maj" ? 2 : 1, style: st[1], opacity: st[2], text: p.psyLbl ? fmt(v) : "", left: false });
+      const st = { maj: ["#A78BFA", 0, 0.9], mid: ["#A78BFA", 2, 0.55], min: ["#60A5FA", 2, 0.5], mic: ["#94A3B8", 2, 0.3] }[kind];
+      out.segments.push({ t1: null, t2: null, price: v, color: st[0], width: kind === "maj" ? 2 : 1, style: st[1], opacity: st[2], text: p.psyLbl && kind !== "mic" ? `PSY ${Math.round(v).toLocaleString("en-US")}` : "" });
+      if (kind === "maj" && p.psyBand > 0) out.zones.push({ t1: first, t2: null, top: v + p.psyBand, bottom: v - p.psyBand, color: st[0], label: "", fill: 0.1 });
     }
+  }
+  // liquidity lines (live ones run to the right edge, taken ones stop where they were taken)
+  if (p.showLiq) {
+    for (const q of lqHi) out.segments.push({ t1: q.t1, t2: null, price: q.v, color: "#EF4444", opacity: 0.65, text: "" });
+    for (const q of lqLo) out.segments.push({ t1: q.t1, t2: null, price: q.v, color: "#22C55E", opacity: 0.65, text: "" });
+    for (const q of lqDone.slice(-p.liqKeep)) out.segments.push({ t1: q.t1, t2: q.t2, price: q.v, color: q.hi ? "#EF4444" : "#22C55E", style: 3, opacity: 0.6, text: "" });
+  }
+  // strong / weak high & low
+  if (p.showMs && trailTop != null) {
+    out.segments.push({ t1: trailTopT, t2: null, price: trailTop, color: "#EF4444", style: 3, opacity: swTrend ? 0.6 : 1, text: swTrend ? "Weak High" : "Strong High" });
+    out.segments.push({ t1: trailBotT, t2: null, price: trailBot, color: "#22C55E", style: 3, opacity: swTrend ? 1 : 0.6, text: swTrend ? "Strong Low" : "Weak Low" });
+  }
+  // HTF key levels (H / L of the last 20 candles of each timeframe, when within 10 ATR of price)
+  if (p.showHtf) {
+    const defs = [[3600, "60", "#FCD34D", 2, 1], [14400, "240", "#FB923C", 0, 1], [DAY, "D", "#F87171", 0, 2]];
+    for (const [secs, name, col, st, w] of defs) {
+      if (secs < tf) continue;
+      const a2 = aggregate(bars, secs), k = a2.idx[n - 1] - 1; if (k < 0) continue;
+      const win = a2.buckets.slice(Math.max(0, k - 19), k + 1), hi = Math.max(...win.map((x) => x.h)), lo = Math.min(...win.map((x) => x.l));
+      for (const [v, t] of [[hi, "H"], [lo, "L"]]) if (Math.abs(v - price) < atrL * 10) out.segments.push({ t1: bars[Math.max(0, n - 11)].time, t2: null, price: v, color: col, style: st, width: w, text: `${name} ${t}  ${fmt(v)}`, chip: 1 });
+    }
+  }
+  // EMA turn signals
+  const sigTimes = new Set(sigs.map((x) => x.i)), turnSigs = turns.filter((x) => !sigTimes.has(x.i));
+  for (const tn of turnSigs.slice(-60)) texts.push({ time: bars[tn.i].time, price: tn.dir === 1 ? L(tn.i) - atrL * 0.8 : H(tn.i) + atrL * 0.8, text: tn.dir === 1 ? "EMA TURN ▲" : "EMA TURN ▼", color: "#fff", bg: tn.dir === 1 ? "#0EA5E9" : "#F97316", pos: tn.dir === 1 ? "below" : "above" });
+  if (p.boxes) for (const tn of turnSigs.slice(-Math.max(1, Math.floor(p.keep / 2)))) {
+    let endI = null; const target = tn.entry + tn.dir * tn.risk * tn.finalR;
+    for (let j = tn.i + 1; j < Math.min(n, tn.i + 150); j++) { if (tn.dir === 1 ? L(j) <= tn.sl : H(j) >= tn.sl) { endI = j; break; } if (tn.dir === 1 ? H(j) >= target : L(j) <= target) { endI = j; break; } }
+    const t1 = bars[tn.i].time, t2 = endI != null ? bars[endI].time : null;
+    out.zones.push({ t1, t2, top: Math.max(tn.entry, target), bottom: Math.min(tn.entry, target), color: "#089981", label: `TURN ${tn.dir === 1 ? "BUY" : "SELL"}${tn.withHtf ? " · with HTF" : " · counter-HTF"}` }, { t1, t2, top: Math.max(tn.entry, tn.sl), bottom: Math.min(tn.entry, tn.sl), color: "#f23645", label: "" });
+    out.segments.push({ t1, t2, price: tn.entry, color: "#9aa3b2", width: 2, text: `Entry ${fmt(tn.entry)}` }, { t1, t2, price: tn.sl, color: "#f23645", text: `SL ${fmt(tn.sl)}` });
+  }
+  // projected path (zones are locked; drawn from the live candle forward)
+  if (p.proj && pj.sh != null && pj.bh != null) {
+    const bull = p.projBias === 1 || (p.projBias === 0 && pj.bias === 1), bufP = atrL * (gold ? p.slBuf : 0.3), eq = (pj.sh + pj.bl) / 2, R = p.projBars, left = bars[Math.max(0, n - 11)].time;
+    const sellSL = pj.sh + bufP, buySL = pj.bl - bufP, y1 = bull ? (pj.bh + pj.bl) / 2 : (pj.sh + pj.sl) / 2, y2 = bull ? pj.sl : pj.bh, y3 = eq, c1 = bull ? "#22C55E" : "#EF4444", c2 = bull ? "#EF4444" : "#22C55E";
+    out.future = true;
+    out.zones.push({ t1: left, o2: R + 10, top: pj.sh, bottom: pj.sl, color: "#EF4444", label: `SELL ZONE ${fmt(pj.sl)}–${fmt(pj.sh)}`, fill: 0.1 }, { t1: left, o2: R + 10, top: pj.bh, bottom: pj.bl, color: "#22C55E", label: `BUY ZONE ${fmt(pj.bl)}–${fmt(pj.bh)}`, fill: 0.1 });
+    out.segments.push({ t1: left, o2: R + 10, price: eq, color: "#94A3B8", style: 3, text: `EQ 0.5 · ${fmt(eq)}` });
+    out.segments.push({ o1: 0, o2: R + 10, price: sellSL, color: "#F59E0B", style: 2, text: `Sell SL ${fmt(sellSL)}` }, { o1: 0, o2: R + 10, price: buySL, color: "#F59E0B", style: 2, text: `Buy SL ${fmt(buySL)}` });
+    texts.push({ o: 0, price: pj.sh, text: `Bear invalid: close > ${fmt(pj.sh)}`, color: "#EF4444", pos: "above" }, { o: 0, price: pj.bl, text: `Bull invalid: close < ${fmt(pj.bl)}`, color: "#EF4444", pos: "below" });
+    out.paths = []; out.dots = [];
+    if (pj.step <= 3) { const seg = Math.round(R / 3); let px = 0, py = price; for (let st = pj.step; st <= 3; st++) { const ty = st === 1 ? y1 : st === 2 ? y2 : y3, tc = st === 2 ? c1 : c2, tx = px + seg; out.paths.push({ pts: [{ o: px, price: py }, { o: tx, price: ty }], color: tc }); out.dots.push({ o: tx, price: ty, text: String(st), color: tc }); px = tx; py = ty; } }
+    const stp = bull ? buySL : sellSL, rk = Math.abs(y1 - stp), finalR = bull ? (upCntLast >= 2 ? p.tpAligned : p.tpCounter) : (upCntLast <= 1 ? p.tpAligned : p.tpCounter);
+    for (let k = 1; k <= p.tpCount; k++) { const y = bull ? y1 + rk * k : y1 - rk * k; out.segments.push({ o1: Math.round(R / 3), o2: R + 10, price: y, color: "#16A34A", style: k > finalR ? 3 : 2, opacity: k > finalR ? 0.55 : 1, text: `${bull ? "Buy" : "Sell"} TP${k} ${fmt(y)} (${k}R)` }); }
+    texts.push({ o: 0, price: bull ? pj.bh : pj.sl, text: `Projection: ${bull ? "BULLISH" : "BEARISH"} · step ${Math.min(pj.step, 3)}/3`, color: c1, pos: bull ? "below" : "above" });
+  }
+  // dashboard
+  if (p.dash) {
+    const ar = (v) => (v > 0 ? "▲" : v < 0 ? "▼" : "–"), g1 = "#22C55E", r1 = "#EF4444", dd = bD(n - 1), h4v = b4(n - 1), h1v = b1(n - 1);
+    const bias = dd > 0 && h4v > 0 && h1v > 0 ? ["BULLISH", g1] : dd <= 0 && h4v <= 0 && h1v <= 0 ? ["BEARISH", r1] : ["MIXED", "#94A3B8"];
+    const cnt = (arr, bull) => arr.filter((z) => z.end == null && z.bull === bull).length, pd2 = prevDayAt(bars)(n - 1), nearPsy = Math.round(price / step) * step, bullLock = p.projBias === 1 || (p.projBias === 0 && pj.bias === 1);
+    out.panel = { title: "KARYPTOC v6.6 · XAU", rows: [
+      ["HTF Bias", bias[0], bias[1]], ["D/H4/H1", `D${ar(dd)}  H4${ar(h4v)}  H1${ar(h1v)}`, "#E5E7EB"], ["PDH / PDL", pd2 ? `${fmt(pd2.h)}  /  ${fmt(pd2.l)}` : "–", "#E5E7EB"],
+      ["Swing", swTrend ? "Bullish ▲" : "Bearish ▼", swTrend ? g1 : r1], ["Projection", pj.sh != null ? `${bullLock ? "BULLISH" : "BEARISH"} (locked)` : "–", bullLock ? g1 : r1],
+      ["Sell Zone", pj.sh != null ? `${fmt(pj.sl)} - ${fmt(pj.sh)}` : "–", r1], ["Buy Zone", pj.bh != null ? `${fmt(pj.bl)} - ${fmt(pj.bh)}` : "–", g1],
+      ["In OB", `${cnt(obs, true)} bull / ${cnt(obs, false)} bear`, "#94A3B8"], ["In FVG", `${cnt(fvgs, true)} bull / ${cnt(fvgs, false)} bear`, "#94A3B8"], ["In IFVG", `${cnt(ifvgs, true)} bull / ${cnt(ifvgs, false)} bear`, "#94A3B8"],
+      ["Buy Seq", ["Idle", "Sweep", "MSS", "Zone", "Fired"][bullSeq] || "Idle", bullSeq ? g1 : "#64748B"], ["Sell Seq", ["Idle", "Sweep", "MSS", "Zone", "Fired"][bearSeq] || "Idle", bearSeq ? r1 : "#64748B"],
+      ["Buy Score", `${dashScores[0]}/20`, "#94A3B8"], ["Sell Score", `${dashScores[1]}/20`, "#94A3B8"], ["Signal", sigs.length && sigs[sigs.length - 1].i === n - 1 ? "FIRED" : "WAITING", "#F59E0B"],
+      ["Sweep LB", `Base ${p.sweepBase}`, "#94A3B8"], ["HTF Levels", p.showHtf ? "ON — 60/240/D" : "OFF", "#F59E0B"], ["Key-Level Min", `Score ≥ ${p.kl ? p.klMin : 0} / 11`, "#F59E0B"],
+      ["Gold Mode", gold ? `ON  ATR ${atrL.toFixed(2)}  min SL ${(atrL * p.minRisk).toFixed(2)}` : "OFF", gold ? g1 : "#64748B"], ["EMA / VWAP", `EMA ${eF[n - 1] > eS[n - 1] ? "▲" : "▼"}   VWAP ${useVw ? (price > vw[n - 1] ? "▲" : "▼") : "n/a"}`, "#E5E7EB"],
+      ["Nearest PSY", `${nearPsy.toLocaleString("en-US")}  (${(price - nearPsy >= 0 ? "+" : "") + (price - nearPsy).toFixed(1)})`, "#E5E7EB"], ["Targets", `Long ${p.tpAligned}R  ·  Short ${p.tpCounter}R`, "#E5E7EB"],
+    ] };
   }
   out.note = gold ? "Gold tuning on" : "Gold tuning off"; out.debug = dbg;
   return out;

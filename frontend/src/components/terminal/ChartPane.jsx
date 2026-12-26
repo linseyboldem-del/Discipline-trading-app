@@ -91,7 +91,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
 
     (async () => {
       try {
-        const { candles } = await terminalApi.candles(pair, timeframe, compact ? 120 : 600);
+        const { candles } = await terminalApi.candles(pair, timeframe, compact ? 120 : 3000);
         if (!alive) return;
         const bars = candles.map(toBar).filter((b) => b.time);
         series.setData(bars);
