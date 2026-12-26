@@ -4,6 +4,7 @@ import Nav from "./components/Nav";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import Signals from "./pages/Signals";
+import AiAnalyst from "./pages/AiAnalyst";
 import Checklist from "./pages/Checklist";
 import Journal from "./pages/Journal";
 import Coach from "./pages/Coach";
@@ -36,6 +37,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/signals" element={<Signals />} />
+          <Route path="/ai" element={<AiAnalyst />} />
           <Route path="/checklist" element={<Checklist />} />
           <Route path="/journal" element={<Journal />} />
           <Route path="/coach" element={<Coach />} />

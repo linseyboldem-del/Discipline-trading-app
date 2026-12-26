@@ -24,6 +24,7 @@ async function loadCandles(pair, timeframe, limit = 150) {
     .reverse();
 }
 
+const { analyzeWithClaude, enabled: aiEnabled } = require("./aiAnalyst");
 const { evaluatePlan } = require("./detection/outcome");
 const GRADE_RANK = { A: 3, B: 2, C: 1 };
 const LIVE = new Set(["pending", "filled"]);
@@ -66,6 +67,12 @@ async function runScanForUser(userId) {
 
     const result = analyzePair(pair, candlesByTimeframe, {});
     results.push(result);
+
+    // Claude second opinion: only on a closed-candle basis (dedup inside) and, by default, only when the rule engine found a B/A candidate.
+    const aiMode = process.env.AI_ANALYST_MODE || "candidate";
+    if (aiEnabled() && aiMode !== "off" && (aiMode === "every" || (!result.skipped && GRADE_RANK[result.grade] >= 2))) {
+      try { await analyzeWithClaude(userId, pair, candlesByTimeframe, { trigger: aiMode === "every" ? "scheduled" : "candidate", config }); } catch (e) { console.error(`[ai] ${pair}:`, e.message); }
+    }
     if (result.skipped) continue;
 
     const candleIso = new Date(result.candleTime).toISOString();

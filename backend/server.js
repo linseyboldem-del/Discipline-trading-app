@@ -9,6 +9,7 @@ const coachRoute = require("./routes/coach");
 const analyticsRoute = require("./routes/analytics");
 const ingestRoute = require("./routes/ingest");
 const scannerRoute = require("./routes/scanner");
+const aiRoute = require("./routes/ai");
 const { startScheduler } = require("./lib/scheduler");
 const { mountTerminal } = require("./routes/terminal");
 
@@ -26,6 +27,7 @@ app.use("/api/checklist", requireAuth, checklistRoute);
 app.use("/api/coach", requireAuth, coachRoute);
 app.use("/api/analytics", requireAuth, analyticsRoute);
 app.use("/api/scanner", requireAuth, scannerRoute);
+app.use("/api/ai", requireAuth, aiRoute);
 
 // Terminal: live charts + paper trading
 mountTerminal(app, { requireAuth, requireScannerKey });

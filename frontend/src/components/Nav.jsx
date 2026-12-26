@@ -1,5 +1,5 @@
 import { NavLink } from "react-router-dom";
-import { LayoutDashboard, NotebookPen, ShieldCheck, Brain, Settings, LogOut, CandlestickChart, Radar, Sun, Moon, Sunrise, Newspaper, Lock, BookOpen, HeartPulse, Sparkles, GraduationCap, Plug } from "lucide-react";
+import { LayoutDashboard, NotebookPen, ShieldCheck, Brain, Settings, LogOut, CandlestickChart, Radar, Sun, Moon, Sunrise, Newspaper, Lock, BookOpen, HeartPulse, Sparkles, GraduationCap, Plug, Bot } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { useTheme } from "../lib/ThemeContext";
 import Logo from "./Logo";
@@ -14,6 +14,7 @@ const groups = [
     { to: "/today", label: "Today", icon: Sunrise, c: C.amber },
     { to: "/terminal", label: "Terminal", icon: CandlestickChart, c: C.teal, hot: true },
     { to: "/signals", label: "Signals", icon: Radar, c: C.sky },
+    { to: "/ai", label: "AI Analyst", icon: Bot, c: C.violet },
     { to: "/checklist", label: "Pre-Trade Check", icon: ShieldCheck, c: C.emerald },
     { to: "/news", label: "News", icon: Newspaper, c: C.orange },
   ] },

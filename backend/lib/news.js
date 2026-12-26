@@ -1,10 +1,14 @@
 // Economic calendar (Forex Factory weekly JSON feed) with a 30 minute cache.
 // If the feed cannot be reached the app keeps working; news blocking is simply skipped
 // and the News page shows the error.
-const FEED = process.env.NEWS_FEED_URL || "https://nfs.faireconomy.media/ff_calendar_thisweek.json";
-const TTL_MS = 30 * 60 * 1000;
+// The free feed rate-limits shared hosting IPs (HTTP 429), so: several mirrors, a long cache, a back-off
+// after a refusal, and a copy saved in Supabase so a Render restart never needs to hit the feed again.
+const FEEDS = [process.env.NEWS_FEED_URL, "https://nfs.faireconomy.media/ff_calendar_thisweek.json", "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json"].filter(Boolean);
+const TTL_MS = 60 * 60 * 1000;          // refresh hourly when healthy
+const RETRY_MS = 15 * 60 * 1000;        // wait 15 min after a failure (30 after a 429)
 let cache = { at: 0, events: [], error: null };
-let inflight = null;
+let inflight = null, loadedDb = false, lastTry = 0;
+const db = () => { try { return require("../db/supabaseAdmin").supabaseAdmin; } catch { return null; } };
 
 function normalize(raw) {
   const out = [];
@@ -20,23 +24,44 @@ function normalize(raw) {
   return out.sort((a, b) => a.time - b.time);
 }
 
+async function loadSaved() {
+  loadedDb = true;
+  try {
+    const { data } = await db().from("news_cache").select("events, fetched_at").eq("id", 1).maybeSingle();
+    if (data?.events?.length && !cache.events.length) cache = { at: new Date(data.fetched_at).getTime(), events: data.events, error: null };
+  } catch { /* table not created yet - fine */ }
+}
+async function save(events) { try { await db().from("news_cache").upsert({ id: 1, events, fetched_at: new Date().toISOString() }); } catch { /* optional */ } }
+
+async function fetchOne(url) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, headers: { "user-agent": "Mozilla/5.0 (compatible; discipline-app)", accept: "application/json" } });
+    if (!r.ok) { const e = new Error(`Calendar feed answered ${r.status}`); e.status = r.status; throw e; }
+    return normalize(await r.json());
+  } finally { clearTimeout(t); }
+}
+
 async function ensure(force = false) {
+  if (!loadedDb) await loadSaved();
   if (!force && Date.now() - cache.at < TTL_MS) return cache;
+  if (force && Date.now() - lastTry < 60000) return cache; // Refresh button spam protection
   if (inflight) return inflight;
   inflight = (async () => {
-    try {
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 8000);
-      const r = await fetch(FEED, { signal: ctl.signal, headers: { "user-agent": "discipline-app" } });
-      clearTimeout(t);
-      if (!r.ok) throw new Error(`Calendar feed answered ${r.status}`);
-      cache = { at: Date.now(), events: normalize(await r.json()), error: null };
-    } catch (e) {
-      // keep old events, retry in 2 minutes
-      cache = { at: Date.now() - TTL_MS + 2 * 60 * 1000, events: cache.events, error: e.message || String(e) };
-    } finally { inflight = null; }
+    lastTry = Date.now();
+    let lastErr = null, limited = false;
+    for (const url of FEEDS) {
+      try {
+        const events = await fetchOne(url);
+        if (events.length) { cache = { at: Date.now(), events, error: null }; save(events); return cache; }
+        lastErr = new Error("Calendar feed returned no events");
+      } catch (e) { lastErr = e; if (e.status === 429) limited = true; }
+    }
+    // keep the old events (still useful), and back off before trying again
+    const wait = limited ? RETRY_MS * 2 : RETRY_MS;
+    cache = { at: Date.now() - TTL_MS + wait, events: cache.events, error: (lastErr?.message || "Calendar feed unreachable") + (cache.events.length ? " — showing the last saved calendar." : "") };
     return cache;
-  })();
+  })().finally(() => { inflight = null; });
   return inflight;
 }
 

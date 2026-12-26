@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, ChevronDown } from "lucide-react";
 import { terminalApi, brokerApi } from "../lib/terminalApi";
+import { api } from "../lib/api";
 import { fmtPrice } from "../lib/tradeMath";
 import ChartPane from "../components/terminal/ChartPane";
 import OrderTicket from "../components/terminal/OrderTicket";
@@ -29,6 +30,7 @@ export default function Terminal() {
   const [pending, setPending] = useState([]);
   const [closed, setClosed] = useState([]);
   const [signals, setSignals] = useState([]);
+  const [aiPlans, setAiPlans] = useState({});
   const [prefill, setPrefill] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [requireChecklist, setRequireChecklist] = useState(() => localStorage.getItem("term_req") !== "0");
@@ -56,6 +58,7 @@ export default function Terminal() {
       setBoot(b);
       setFavsState((f) => f || b.defaultPairs);
     }).catch((e) => setFatal(e.message));
+    api.aiLatest().then((m) => setAiPlans(m || {})).catch(() => {});
     terminalApi.signals().then((s) => setSignals(Array.isArray(s) ? s : s.signals || [])).catch(() => {});
   }, []);
 
@@ -242,7 +245,7 @@ export default function Terminal() {
           <div className="tm-chartarea">
             {view === "single" && <div className="tm-axisnote">Chart time = MT5 server time</div>}
             {view === "single" ? (
-              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} draft={draft} interactive tools onUseInOrder={useInOrder} onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
+              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} ai={aiPlans[pair] || null} draft={draft} interactive tools onUseInOrder={useInOrder} onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
             ) : (
               <div className="tm-grid">
                 {(favs || boot.defaultPairs).slice(0, 12).map((p) => {
