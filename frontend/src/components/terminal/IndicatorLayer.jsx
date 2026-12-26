@@ -101,7 +101,7 @@ export default function IndicatorLayer({ chart, series, barsRef, slots, htfRef, 
   const rects = zonesRef.current.map((z, i) => {
     const y1 = Y(z.top), y2 = Y(z.bottom); if (y1 == null || y2 == null) return null;
     const x1 = X(z.t1, z.o1, "l"), x2 = X(z.t2, z.o2, "r"); if (x1 == null || x2 == null || x2 <= x1) return null;
-    return <g key={i}><rect x={x1} y={Math.min(y1, y2)} width={x2 - x1} height={Math.max(Math.abs(y2 - y1), 1)} fill={z.color} fillOpacity={z.fill ?? 0.16} stroke={z.color} strokeOpacity="0.55" strokeWidth="1" />
+    return <g key={i}><rect x={x1} y={Math.min(y1, y2)} width={x2 - x1} height={Math.max(Math.abs(y2 - y1), 1)} fill={z.color} fillOpacity={z.fill ?? 0.16} stroke={z.color} strokeOpacity={z.stroke ?? 0.55} strokeWidth="1" />
       {z.label && <text x={x1 + 4} y={Math.min(y1, y2) + 11} fontSize="10" fill={z.color} fillOpacity="0.95">{z.label}</text>}</g>;
   });
   const lines = segsRef.current.map((sg, i) => {
@@ -113,7 +113,7 @@ export default function IndicatorLayer({ chart, series, barsRef, slots, htfRef, 
       const tw = sg.text.length * 5.6 + 8;
       lab = sg.chip
         ? <g><rect x={x2 - tw - 2} y={y - 8} width={tw} height={14} rx="3" fill={sg.color} fillOpacity="0.9" /><text x={x2 - 6} y={y + 2.5} fontSize="10" textAnchor="end" fill="#0b1220" fontWeight="600">{sg.text}</text></g>
-        : <text x={x2 - 4} y={y - 3} fontSize="10" textAnchor="end" fill={sg.color} fillOpacity={op}>{sg.text}</text>;
+        : <text x={x2 - 4} y={y - 3} fontSize="10" textAnchor="end" fill={sg.tcol || sg.color} fillOpacity={sg.tcol ? 1 : op}>{sg.text}</text>;
     }
     return <g key={"s" + i}><line x1={x1} x2={x2} y1={y} y2={y} stroke={sg.color} strokeWidth={sg.width || 1} strokeDasharray={dash} strokeOpacity={op} />{lab}</g>;
   });

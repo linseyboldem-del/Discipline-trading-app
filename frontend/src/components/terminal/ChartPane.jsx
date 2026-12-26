@@ -101,9 +101,9 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
         lastBarRef.current = bars[bars.length - 1] || null;
         if (!compact) { // higher-timeframe candles for indicators that need a real HTF trend (1H / 4H / Daily)
           htfRef.current = {};
-          for (const [tfn, secs] of [["H1", 3600], ["H4", 14400], ["D1", 86400]]) {
+          for (const [tfn, secs, lim] of [["H1", 3600, 1500], ["H4", 14400, 800], ["D1", 86400, 500]]) {
             if (tfn === timeframe) continue;
-            terminalApi.candles(pair, tfn, 400).then((r) => { if (alive) htfRef.current = { ...htfRef.current, [secs]: r.candles.map(toBar).filter((b) => b.time) }; }).catch(() => {});
+            terminalApi.candles(pair, tfn, lim).then((r) => { if (alive) htfRef.current = { ...htfRef.current, [secs]: r.candles.map(toBar).filter((b) => b.time) }; }).catch(() => {});
           }
         }
         if (bars.length) chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - (compact ? 60 : 130)), to: bars.length + 6 });
