@@ -40,6 +40,16 @@ export const terminalApi = {
   signals: () => call("/api/scanner/signals?limit=50"),
 };
 
+export const brokerApi = {
+  status: () => call("/api/broker/status"),
+  add: (b) => call("/api/broker/accounts", { method: "POST", body: JSON.stringify(b) }),
+  remove: (id) => call(`/api/broker/accounts/${id}`, { method: "DELETE" }),
+  arm: (id, armed) => call(`/api/broker/accounts/${id}/arm`, { method: "POST", body: JSON.stringify({ armed }) }),
+  unlockLive: (id, confirm) => call(`/api/broker/accounts/${id}/unlock-live`, { method: "POST", body: JSON.stringify({ confirm }) }),
+  lockLive: (id) => call(`/api/broker/accounts/${id}/lock-live`, { method: "POST", body: "{}" }),
+  failed: () => call("/api/terminal/positions?status=failed"),
+};
+
 // ---- edge extras (news, reports) ----
 export const edgeApi = {
   news: (refresh) => call(`/api/edge/news${refresh ? "?refresh=1" : ""}`),

@@ -1,5 +1,9 @@
 """
-MT5 -> Discipline bridge (v3).
+MT5 -> Discipline bridge (v4).
+
+  * v4 adds ORDER EXECUTION: when you arm an MT5 account in the app, accepted orders are sent to
+    your terminal here. Live (real-money) accounts are refused unless you ALSO set ALLOW_LIVE=1
+    in python-bridge/.env. Demo accounts need nothing extra.
 
   * Streams live bid/ask every TICK_SECONDS for your core pairs PLUS whatever instrument you
     open in the Terminal (the backend tells the bridge what to stream, so every symbol on your
@@ -41,6 +45,10 @@ CATALOG_SECONDS = 600
 BACKFILL_CANDLES = 600   # first pass per symbol/timeframe
 LIVE_CANDLES = 3         # every later pass
 MAX_STREAM = 40
+SELECT_RETRY_SECONDS = 30
+MAGIC = 770077
+ALLOW_LIVE = os.getenv("ALLOW_LIVE", "") == "1"   # second lock for real-money accounts
+RETCODE_OK = 10009
 
 
 def tf_map():
@@ -146,6 +154,154 @@ def push_catalog(session, m):
     return len(cat)
 
 
+# ---------------------------------------------------------------- account + execution
+def account_payload(m):
+    a = m.account_info()
+    if a is None:
+        return None
+    modes = {getattr(m, "ACCOUNT_TRADE_MODE_DEMO", 0): "demo", getattr(m, "ACCOUNT_TRADE_MODE_REAL", 2): "real"}
+    ti = m.terminal_info()
+    return {
+        "login": a.login, "server": a.server, "name": a.name, "currency": a.currency, "leverage": a.leverage,
+        "balance": float(a.balance), "equity": float(a.equity), "trade_mode": modes.get(a.trade_mode, "contest"),
+        "trade_allowed": bool(a.trade_allowed and (ti.trade_allowed if ti else False)),
+    }
+
+
+def parse_iso(t):
+    return datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+
+
+def filling_for(m, symbol):
+    info = m.symbol_info(symbol)
+    fm = info.filling_mode if info else 0
+    if fm & 1:
+        return m.ORDER_FILLING_FOK
+    if fm & 2:
+        return m.ORDER_FILLING_IOC
+    return m.ORDER_FILLING_RETURN
+
+
+def deal_pnl(m, deal):
+    """Profit of a closing deal including its commission/swap/fee plus its share of the entry commission."""
+    total = float(deal.profit) + float(deal.commission) + float(deal.swap) + float(getattr(deal, "fee", 0.0))
+    ins = [d for d in (m.history_deals_get(position=deal.position_id) or []) if d.entry == m.DEAL_ENTRY_IN]
+    if ins and float(ins[0].volume) > 0:
+        total += float(ins[0].commission) * (float(deal.volume) / float(ins[0].volume))
+    return round(total, 2)
+
+
+def refuse(cmd, why):
+    print(f"  ! REFUSED {cmd.get('type')} {cmd.get('symbol', '')}: {why}")
+    return {"id": cmd["id"], "ok": False, "error": why}
+
+
+def execute(m, cmd, acct, now=None):
+    """Run one command from the app. Every safety check lives here, on your own computer."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        if parse_iso(cmd["expires_at"]) <= now:
+            return refuse(cmd, "Command expired before it reached MT5. Nothing was sent.")
+    except Exception:
+        return refuse(cmd, "Command had no valid expiry. Nothing was sent.")
+    if acct is None:
+        return refuse(cmd, "MT5 has no logged-in account.")
+    if str(acct["login"]) != str(cmd.get("login")):
+        return refuse(cmd, f"MT5 is logged into {acct['login']} but the order was for {cmd.get('login')}.")
+    if acct["trade_mode"] == "real":
+        if not ALLOW_LIVE:
+            return refuse(cmd, "Real-money account. Set ALLOW_LIVE=1 in python-bridge/.env to allow live orders.")
+        if cmd.get("live") is not True:
+            return refuse(cmd, "Real-money account, but the app did not unlock live trading.")
+    elif cmd.get("live") is True:
+        return refuse(cmd, "The app expected a live account but MT5 reports a demo account.")
+    if not acct["trade_allowed"]:
+        return refuse(cmd, "AutoTrading is disabled in MT5. Press the AutoTrading button in the toolbar.")
+
+    t = cmd.get("type")
+    try:
+        sym = cmd.get("symbol")
+        if t == "open":
+            m.symbol_select(sym, True)
+            info, tick = m.symbol_info(sym), m.symbol_info_tick(sym)
+            if info is None or tick is None:
+                return refuse(cmd, f"No price for {sym} in MT5.")
+            buy = cmd["side"] == "buy"
+            step = info.volume_step or 0.01
+            vol = round(round(float(cmd["volume"]) / step) * step, 8)
+            req = {
+                "action": m.TRADE_ACTION_DEAL, "symbol": sym, "volume": vol,
+                "type": m.ORDER_TYPE_BUY if buy else m.ORDER_TYPE_SELL, "price": tick.ask if buy else tick.bid,
+                "sl": round(float(cmd["sl"]), info.digits), "deviation": 20, "magic": MAGIC,
+                "comment": f"disc {cmd.get('comment', '')}"[:30], "type_time": m.ORDER_TIME_GTC, "type_filling": filling_for(m, sym),
+            }
+            if cmd.get("tp"):
+                req["tp"] = round(float(cmd["tp"]), info.digits)
+            res = m.order_send(req)
+            if res is None:
+                return refuse(cmd, f"order_send failed: {m.last_error()}")
+            if res.retcode != RETCODE_OK:
+                return refuse(cmd, f"MT5 rejected it: {res.retcode} {res.comment}")
+            deals = m.history_deals_get(ticket=res.deal) or []
+            ticket = deals[0].position_id if deals else res.order
+            print(f"  > OPENED {cmd['side'].upper()} {vol} {sym} @ {res.price} ticket {ticket} (account {acct['login']})")
+            return {"id": cmd["id"], "ok": True, "ticket": int(ticket), "price": float(res.price), "volume": float(res.volume or vol)}
+
+        if t in ("close", "modify"):
+            pos = m.positions_get(ticket=int(cmd["ticket"]))
+            if not pos:
+                return refuse(cmd, "Position not found in MT5 (already closed?).")
+            pos = pos[0]
+            info = m.symbol_info(pos.symbol)
+            if t == "modify":
+                req = {"action": m.TRADE_ACTION_SLTP, "position": pos.ticket, "symbol": pos.symbol,
+                       "sl": round(float(cmd["sl"]), info.digits), "tp": round(float(cmd["tp"]), info.digits) if cmd.get("tp") else 0.0, "magic": MAGIC}
+                res = m.order_send(req)
+                if res is None or res.retcode != RETCODE_OK:
+                    return refuse(cmd, f"MT5 rejected the change: {getattr(res, 'retcode', '')} {getattr(res, 'comment', m.last_error())}")
+                print(f"  > MODIFIED ticket {pos.ticket}: SL {req['sl']} TP {req['tp']}")
+                return {"id": cmd["id"], "ok": True}
+            tick = m.symbol_info_tick(pos.symbol)
+            vol = min(float(cmd.get("volume") or pos.volume), float(pos.volume))
+            was_buy = pos.type == m.POSITION_TYPE_BUY
+            req = {
+                "action": m.TRADE_ACTION_DEAL, "symbol": pos.symbol, "volume": vol, "position": pos.ticket,
+                "type": m.ORDER_TYPE_SELL if was_buy else m.ORDER_TYPE_BUY, "price": tick.bid if was_buy else tick.ask,
+                "deviation": 20, "magic": MAGIC, "comment": "disc close", "type_time": m.ORDER_TIME_GTC, "type_filling": filling_for(m, pos.symbol),
+            }
+            res = m.order_send(req)
+            if res is None:
+                return refuse(cmd, f"order_send failed: {m.last_error()}")
+            if res.retcode != RETCODE_OK:
+                return refuse(cmd, f"MT5 rejected the close: {res.retcode} {res.comment}")
+            deals = m.history_deals_get(ticket=res.deal) or []
+            profit = deal_pnl(m, deals[0]) if deals else 0.0
+            print(f"  > CLOSED {vol} {pos.symbol} ticket {pos.ticket} @ {res.price} pnl {profit}")
+            return {"id": cmd["id"], "ok": True, "price": float(res.price), "profit": profit, "volume": vol}
+        return refuse(cmd, f"Unknown command type {t}")
+    except Exception as e:  # never crash the bridge on one bad order
+        return refuse(cmd, f"Bridge error: {e}")
+
+
+def collect_closed(m, tickets):
+    """Positions the app is tracking that no longer exist in MT5 (SL/TP hit, or closed by hand)."""
+    out = []
+    for t in tickets:
+        try:
+            if m.positions_get(ticket=int(t)):
+                continue
+            deals = m.history_deals_get(position=int(t)) or []
+            outs = [d for d in deals if d.entry in (m.DEAL_ENTRY_OUT, m.DEAL_ENTRY_OUT_BY, m.DEAL_ENTRY_INOUT)]
+            if not outs:
+                continue
+            last = sorted(outs, key=lambda d: d.time_msc)[-1]
+            reason = "sl" if last.reason == m.DEAL_REASON_SL else "tp" if last.reason == m.DEAL_REASON_TP else "manual"
+            out.append({"ticket": int(t), "price": float(last.price), "profit": deal_pnl(m, last), "reason": reason})
+        except Exception as e:
+            print(f"  ! could not check ticket {t}: {e}")
+    return out
+
+
 def main():
     if not SCANNER_INGEST_KEY:
         raise SystemExit("SCANNER_INGEST_KEY is not set. Add it to python-bridge/.env")
@@ -155,11 +311,14 @@ def main():
     session = requests.Session()
     session.headers.update({"X-Scanner-Key": SCANNER_INGEST_KEY})
 
-    print(f"Discipline bridge v3 -> {BACKEND_URL}")
+    print(f"Discipline bridge v4 -> {BACKEND_URL} | live (real money) orders: {'ALLOWED' if ALLOW_LIVE else 'blocked'}")
     print(f"Core pairs: {', '.join(PAIRS)} | ticks every {TICK_SECONDS}s")
 
     connected = False
     selected = set()
+    failed = {}
+    pending_results = []
+    done_ids = set()
     backfilled = set()
     want = {"symbols": [], "candles": [], "needSpecs": [], "needCatalog": True}
     last_spec = last_candle = last_catalog = 0.0
@@ -179,23 +338,46 @@ def main():
 
             core = list(dict.fromkeys(PAIRS + want.get("scanPairs", [])))
             symbols = list(dict.fromkeys(core + [s for s in want.get("symbols", [])]))[:MAX_STREAM]
-            fresh = [s for s in symbols if s not in selected]
+            fresh = [s for s in symbols if s not in selected and loop_start - failed.get(s, 0) >= SELECT_RETRY_SECONDS]
             for s in fresh:
-                if mt5.symbol_select(s, True):
+                info = mt5.symbol_info(s)
+                if mt5.symbol_select(s, True) or (info is not None and info.visible):
                     selected.add(s)
+                    failed.pop(s, None)
                 else:
-                    print(f"  ! cannot select {s}: {mt5.last_error()} (check the symbol name in MT5 Market Watch)")
-                    selected.add(s)  # do not retry every loop
+                    first = s not in failed
+                    failed[s] = loop_start
+                    if first:
+                        near = [x.name for x in (mt5.symbols_get(group=f"*{s[:4]}*") or [])][:5]
+                        print(f"  ! cannot select {s}: {mt5.last_error()}. Similar names on your broker: {near or 'none'}")
 
-            payload = {"quotes": collect_ticks(mt5, symbols), "bridge": "v3"}
+            acct = account_payload(mt5)
+            payload = {"quotes": collect_ticks(mt5, symbols), "bridge": "v4"}
+            if acct:
+                payload["account"] = acct
+            if pending_results:
+                payload["results"] = list(pending_results)
+            tracked = want.get("watchTickets", [])
+            if tracked:
+                closed_deals = collect_closed(mt5, tracked)
+                if closed_deals:
+                    payload["closed_deals"] = closed_deals
             need = set(want.get("needSpecs", [])) | set(fresh)
             if loop_start - last_spec >= SPEC_SECONDS or need:
                 targets = symbols if loop_start - last_spec >= SPEC_SECONDS else [s for s in symbols if s in need]
                 payload["specs"] = collect_specs(mt5, targets)
                 if loop_start - last_spec >= SPEC_SECONDS:
                     last_spec = loop_start
-            if payload["quotes"]:
+            if payload["quotes"] or pending_results:
                 want = post(session, "/api/terminal/ingest/ticks", payload, timeout=10).get("want", want)
+                pending_results.clear()
+                for cmd in want.get("commands", []):
+                    if cmd["id"] in done_ids:
+                        continue
+                    done_ids.add(cmd["id"])
+                    print(f"[{datetime.now():%H:%M:%S}] order from app: {cmd.get('type')} {cmd.get('symbol', '')}")
+                    pending_results.append(execute(mt5, cmd, acct))
+                want["commands"] = []
                 if not printed_ok:
                     print(f"Streaming {len(payload['quotes'])} symbols to the Terminal.")
                     printed_ok = True
@@ -228,7 +410,7 @@ def main():
             print(f"[{datetime.now():%H:%M:%S}] error: {e}")
             connected = False
 
-        time.sleep(max(0.2, TICK_SECONDS - (time.time() - loop_start)))
+        time.sleep(0.2 if pending_results else max(0.2, TICK_SECONDS - (time.time() - loop_start)))
 
 
 if __name__ == "__main__":

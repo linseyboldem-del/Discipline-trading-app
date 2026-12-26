@@ -5,14 +5,16 @@ const M = require("./paperMath");
 const Mk = require("./market");
 const G = require("./guardrails");
 const News = require("./news");
+const Relay = require("./relay");
 const { setQuotes, setSpecs, getQuote, getSpec, hasSpec, isLive } = Mk;
 
 // ---- context ---------------------------------------------------------------
 async function loadContext(db, userId, now = new Date()) {
-  const [profile, rules, positions] = await Promise.all([
+  const [profile, rules, positions, relay] = await Promise.all([
     db.from("profiles").select("account_size,timezone").eq("id", userId).maybeSingle(),
     db.from("rules").select("*").eq("user_id", userId).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
     db.from("paper_positions").select("*").eq("user_id", userId).in("status", ["pending", "open", "closed"]),
+    Relay.resolve(db, userId),
   ]);
   for (const r of [profile, rules, positions]) if (r.error) throw new Error(r.error.message);
 
@@ -24,7 +26,7 @@ async function loadContext(db, userId, now = new Date()) {
   const closed = all.filter((p) => p.status === "closed");
   const open = all.filter((p) => p.status === "open");
   const pending = all.filter((p) => p.status === "pending");
-  const balance = start + closed.reduce((s, p) => s + Number(p.pnl || 0), 0);
+  const balance = relay.active && relay.balance != null ? relay.balance : start + closed.reduce((s, p) => s + Number(p.pnl || 0), 0);
 
   const dayStart = M.startOfDay(now, tz);
   const todayClosed = closed.filter((p) => p.closed_at && new Date(p.closed_at) >= dayStart);
@@ -36,7 +38,8 @@ async function loadContext(db, userId, now = new Date()) {
     const q = getQuote(p.pair);
     if (q && hasSpec(p.pair)) floating += M.pnlFor(p.direction, Number(p.entry_price), M.exitFill(p.direction, q), Number(p.lots), getSpec(p.pair));
   }
-  return { edge, tz, rules: { ...M.DEFAULT_RULES, ...(rules.data || {}) }, balance, startBalance, floating, equity: balance + floating, open, pending, closed, todayClosed, todayOpened, dayStart, startingCapital: start };
+  if (relay.active && relay.equity != null) floating = relay.equity - relay.balance; // MT5 is the truth for its own account
+  return { relay, edge, tz, rules: { ...M.DEFAULT_RULES, ...(rules.data || {}) }, balance, startBalance, floating, equity: relay.active && relay.equity != null ? relay.equity : balance + floating, open, pending, closed, todayClosed, todayOpened, dayStart, startingCapital: relay.active && relay.balance != null ? startBalance : start };
 }
 
 async function getAccount(db, userId, now = new Date()) {
@@ -47,6 +50,7 @@ async function getAccount(db, userId, now = new Date()) {
   if (todayPnl <= -lossLimit + 1e-9) violations.push("Daily loss limit hit — stop trading for today");
   if (c.todayOpened.length >= Number(c.rules.max_trades_per_day)) violations.push("Daily trade limit used");
   violations.push(...G.accountReasons({ edge: c.edge, now, tz: c.tz, todayClosed: c.todayClosed, closedAll: c.closed, startingCapital: c.startingCapital, startOfDayFn: M.startOfDay }));
+  if (c.relay?.blocked) violations.push(c.relay.blocked);
   const ed = G.withDefaults(c.edge);
   const nx = News.nextHigh(now.getTime(), ed.news_impacts);
   return {
@@ -55,6 +59,7 @@ async function getAccount(db, userId, now = new Date()) {
     dailyLossLimit: lossLimit, maxRiskPct: Number(c.rules.max_risk_percent), minRR: Number(c.rules.min_risk_reward),
     allowedSessions: c.rules.allowed_sessions, violations, tradingAllowed: violations.length === 0,
     session: M.sessionOf(now),
+    execution: c.relay?.active ? { mode: c.relay.live ? "live" : "demo", login: c.relay.account.login, server: c.relay.bridge.server, currency: c.relay.bridge.currency } : { mode: "paper", blocked: c.relay?.blocked || null },
     nextNews: nx ? { title: nx.title, currency: nx.currency, impact: nx.impact, time: nx.time } : null,
     newsBlockMinutes: ed.news_block_enabled ? Number(ed.news_block_minutes) : 0,
   };
@@ -75,6 +80,7 @@ async function journalOpen(db, pos, now) {
     return data.id;
   } catch (e) { console.warn("[terminal] journal insert error:", e.message); return null; }
 }
+const journalOpenExported = (...a) => journalOpen(...a);
 async function journalClose(db, pos) {
   if (!pos.trade_id) return;
   try {
@@ -117,6 +123,7 @@ async function processTicks(db, now = new Date()) {
   const activePairs = new Set();
   for (const p of data || []) {
     activePairs.add(p.pair);
+    if (p.relay_state) continue; // MT5 owns fills and exits for relayed positions
     const q = getQuote(p.pair);
     if (!q || !hasSpec(p.pair) || !isLive(p.pair)) continue; // never trade on stale / closed-market prices
     if (p.status === "pending") {
@@ -161,6 +168,8 @@ async function placeOrder(db, userId, input, now = new Date()) {
   if (levelErr) throw new OrderError(levelErr);
 
   const ctx = await loadContext(db, userId, now);
+  if (ctx.relay?.blocked) throw new OrderError(ctx.relay.blocked, 409);
+  if (ctx.relay?.active && orderType !== "market") throw new OrderError("Pending orders are not sent to MT5. Use a market order, or disarm MT5 to paper trade.", 422);
 
   let lots = num(input.lots);
   if (!(lots > 0)) {
@@ -190,8 +199,19 @@ async function placeOrder(db, userId, input, now = new Date()) {
     risk_percent: M.round((riskAmount / ctx.balance) * 100, 3), checklist_ok: !!input.checklistOk,
     opened_at: orderType === "market" ? now.toISOString() : null,
   };
+  if (ctx.relay?.active) { row.status = "pending"; row.opened_at = null; row.relay_state = "sending"; row.relay_login = String(ctx.relay.account.login); }
   const { data, error } = await db.from("paper_positions").insert(row).select("*").single();
   if (error) throw new OrderError(error.message, 500);
+
+  if (ctx.relay?.active) {
+    try {
+      await Relay.enqueue(db, { userId, positionId: data.id, type: "open", relay: ctx.relay, payload: { symbol: pair, side: direction === "long" ? "buy" : "sell", volume: lots, sl, tp, comment: String(data.id).slice(0, 8) } });
+    } catch (e) {
+      await db.from("paper_positions").update({ status: "cancelled", relay_state: "failed", relay_error: e.message }).eq("id", data.id);
+      throw new OrderError("Could not queue the order for MT5: " + e.message, 500);
+    }
+    return data;
+  }
 
   if (data.status === "open") {
     const tradeId = await journalOpen(db, data, now);
@@ -224,14 +244,23 @@ async function modifyLevels(db, userId, id, input) {
     if (widening) throw new OrderError("You can tighten a stop but not move it further away", 422);
     if (tp != null && (long ? tp <= entry : tp >= entry)) throw new OrderError("Take profit must be beyond entry");
   }
+  if (pos.relay_state === "sending" || pos.relay_state === "closing") throw new OrderError("Wait for MT5 to confirm this order first", 409);
+  let relay = null;
+  if (pos.relay_state && pos.status === "open") {
+    relay = await Relay.resolve(db, userId);
+    if (!relay.active) throw new OrderError(relay.blocked || "MT5 is not available for this change", 409);
+    if (String(relay.account.login) !== String(pos.relay_login)) throw new OrderError("This position belongs to a different MT5 account", 409);
+  }
   const { data, error } = await db.from("paper_positions").update({ stop_loss: sl, take_profit: tp }).eq("id", id).eq("user_id", userId).select("*").single();
   if (error) throw new OrderError(error.message, 500);
+  if (relay) await Relay.enqueue(db, { userId, positionId: id, type: "modify", relay, payload: { ticket: Number(pos.mt5_ticket), sl, tp, symbol: pos.pair, prev: { sl: Number(pos.stop_loss), tp: pos.take_profit != null ? Number(pos.take_profit) : null } } });
   return data;
 }
 
 async function closeManual(db, userId, id, reason = "manual", now = new Date()) {
   const pos = await ownPosition(db, userId, id);
   if (pos.status !== "open") throw new OrderError("Position is not open", 409);
+  if (pos.relay_state) return requestRelayClose(db, userId, pos, Number(pos.lots), false);
   const q = getQuote(pos.pair);
   if (!isLive(pos.pair) || !hasSpec(pos.pair)) throw new OrderError(`No live price for ${pos.pair} right now (bridge offline or market closed)`, 409);
   const row = await closePosition(db, pos, M.exitFill(pos.direction, q), reason, now);
@@ -239,11 +268,54 @@ async function closeManual(db, userId, id, reason = "manual", now = new Date()) 
   return row;
 }
 
+async function requestRelayClose(db, userId, pos, volume, partial) {
+  if (pos.relay_state === "sending") throw new OrderError("Wait for MT5 to confirm this order first", 409);
+  if (pos.relay_state === "closing") throw new OrderError("A close is already in progress", 409);
+  const relay = await Relay.resolve(db, userId);
+  if (!relay.active) throw new OrderError(relay.blocked || "MT5 is not available", 409);
+  if (String(relay.account.login) !== String(pos.relay_login)) throw new OrderError("This position belongs to a different MT5 account", 409);
+  await db.from("paper_positions").update({ relay_state: "closing", relay_error: null }).eq("id", pos.id).eq("status", "open");
+  await Relay.enqueue(db, { userId, positionId: pos.id, type: "close", relay, payload: { ticket: Number(pos.mt5_ticket), symbol: pos.pair, side: pos.direction === "long" ? "buy" : "sell", volume, partial: !!partial } });
+  return { ...pos, relay_state: "closing" };
+}
+
+// Apply a close that MT5 reports (our own close command, or SL/TP hit, or closed by hand in the terminal).
+async function applyRelayClose(db, pos, res, payload) {
+  const price = Number(res.price), pnl = M.round(Number(res.profit) || 0, 2);
+  if (!(price > 0)) return null;
+  const now = new Date();
+  const riskAll = Number(pos.risk_amount) || 0;
+  if (payload.partial) {
+    const lots = Number(pos.lots), part = Number(payload.volume), rest = M.round(lots - part, 8);
+    if (!(part > 0) || !(rest > 0)) return null;
+    const riskPart = riskAll * (part / lots), rPct = Number(pos.risk_percent) || 0;
+    const { data: upd } = await db.from("paper_positions").update({ lots: rest, risk_amount: M.round(riskAll - riskPart, 2), risk_percent: M.round(rPct * (rest / lots), 3), relay_state: "live" }).eq("id", pos.id).eq("status", "open").select("*").maybeSingle();
+    if (!upd) return null;
+    await db.from("paper_positions").insert({
+      user_id: pos.user_id, pair: pos.pair, direction: pos.direction, order_type: pos.order_type, status: "closed", lots: part, entry_price: pos.entry_price,
+      stop_loss: pos.stop_loss, take_profit: pos.take_profit, risk_amount: M.round(riskPart, 2), risk_percent: M.round(rPct * (part / lots), 3), checklist_ok: pos.checklist_ok,
+      opened_at: null, closed_at: now.toISOString(), close_price: price, pnl, r_multiple: riskPart > 0 ? M.round(pnl / riskPart, 3) : null, close_reason: "manual",
+      mt5_ticket: pos.mt5_ticket, relay_login: pos.relay_login,
+    });
+    return upd;
+  }
+  const reason = res.reason === "sl" || res.reason === "tp" ? res.reason : "manual";
+  const { data } = await db.from("paper_positions").update({
+    status: "closed", closed_at: now.toISOString(), close_price: price, pnl, r_multiple: riskAll > 0 ? M.round(pnl / riskAll, 3) : null, close_reason: reason, relay_state: null,
+  }).eq("id", pos.id).eq("status", "open").select("*").maybeSingle();
+  if (data) await journalClose(db, data);
+  return data;
+}
+
 async function closeAll(db, userId, now = new Date()) {
   const { data, error } = await db.from("paper_positions").select("*").eq("user_id", userId).eq("status", "open");
   if (error) throw new OrderError(error.message, 500);
   const out = [], skipped = [];
   for (const p of data || []) {
+    if (p.relay_state) {
+      try { if (p.relay_state === "live") { out.push(await requestRelayClose(db, userId, p, Number(p.lots), false)); } else skipped.push(p.pair); } catch { skipped.push(p.pair); }
+      continue;
+    }
     const q = getQuote(p.pair);
     if (!isLive(p.pair) || !hasSpec(p.pair)) { skipped.push(p.pair); continue; }
     const row = await closePosition(db, p, M.exitFill(p.direction, q), "exit_all", now);
@@ -255,6 +327,7 @@ async function closeAll(db, userId, now = new Date()) {
 async function cancelPending(db, userId, id) {
   const pos = await ownPosition(db, userId, id);
   if (pos.status !== "pending") throw new OrderError("Order is not pending", 409);
+  if (pos.relay_state) throw new OrderError("This order is already being sent to MT5 and cannot be cancelled here", 409);
   const { error } = await db.from("paper_positions").update({ status: "cancelled" }).eq("id", id).eq("status", "pending");
   if (error) throw new OrderError(error.message, 500);
   return { ok: true };
@@ -267,6 +340,11 @@ async function closePartial(db, userId, id, fraction = 0.5, now = new Date()) {
   if (pos.status !== "open") throw new OrderError("Position is not open", 409);
   if (!isLive(pos.pair) || !hasSpec(pos.pair)) throw new OrderError(`No live price for ${pos.pair} right now`, 409);
   const spec = getSpec(pos.pair);
+  if (pos.relay_state) {
+    const l = Number(pos.lots), pt = M.round(Math.floor((l * fraction) / spec.volume_step + 1e-9) * spec.volume_step, 8);
+    if (pt < spec.volume_min || M.round(l - pt, 8) < spec.volume_min) throw new OrderError("Position is too small to split");
+    return { pending: await requestRelayClose(db, userId, pos, pt, true) };
+  }
   const lots = Number(pos.lots);
   const part = M.round(Math.floor((lots * fraction) / spec.volume_step + 1e-9) * spec.volume_step, 8);
   const rest = M.round(lots - part, 8);
@@ -299,6 +377,7 @@ async function breakeven(db, userId, id) {
 }
 
 module.exports = {
+  applyRelayClose, journalOpenExported,
   OrderError, getAccount, loadContext, processTicks, placeOrder, modifyLevels, closeManual, closeAll, cancelPending,
   closePartial, breakeven, setQuotes, setSpecs,
 };

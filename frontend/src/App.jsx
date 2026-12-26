@@ -16,6 +16,7 @@ import Sanctuary from "./pages/Sanctuary";
 import Reports from "./pages/Reports";
 import Academy from "./pages/Academy";
 import Guardrails from "./pages/Guardrails";
+import Broker from "./pages/Broker";
 
 export default function App() {
   const { session, loading } = useAuth();
@@ -47,6 +48,7 @@ export default function App() {
           <Route path="/reports" element={<Reports />} />
           <Route path="/academy" element={<Academy />} />
           <Route path="/guardrails" element={<Guardrails />} />
+          <Route path="/broker" element={<Broker />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

@@ -3,6 +3,7 @@ const express = require("express");
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 const engine = require("../lib/paperEngine");
 const mk = require("../lib/market");
+const Relay = require("../lib/relay");
 
 // Streamed by default (your scanner pairs). Everything else streams on demand.
 const DEFAULT_PAIRS = ["GOLD", "EURUSD", "GBPUSD", "USDJPY", "US30Cash", "Nasdaq", "BTCUSD", "GER40Cash"];
@@ -56,6 +57,10 @@ function userRouter(db) {
 
   r.get("/positions", wrap(async (req, res) => {
     const status = req.query.status;
+    if (status === "failed") { // orders MT5 refused or that never reached it, last 15 minutes
+      const { data: f } = await db.from("paper_positions").select("*").eq("user_id", req.user.id).eq("status", "cancelled").not("relay_error", "is", null).order("created_at", { ascending: false }).limit(5);
+      return res.json({ positions: (f || []).filter((p) => Date.now() - new Date(p.created_at) < 15 * 60000) });
+    }
     const statuses = status === "closed" ? ["closed"] : status === "pending" ? ["pending"] : ["open"];
     let q = db.from("paper_positions").select("*").eq("user_id", req.user.id).in("status", statuses);
     q = statuses[0] === "closed" ? q.order("closed_at", { ascending: false }).limit(50) : q.order("created_at", { ascending: false });
@@ -94,8 +99,11 @@ function ingestRouter(db) {
   const r = express.Router();
 
   r.post("/ticks", wrap(async (req, res) => {
-    const { quotes, specs, bridge } = req.body || {};
+    const { quotes, specs, bridge, account, closed_deals, results } = req.body || {};
     mk.noteBridge(bridge);
+    if (account) Relay.setBridgeAccount(account);
+    if (Array.isArray(results)) await Relay.applyResults(db, results).catch((e) => console.error("[relay] results:", e.message));
+    if (Array.isArray(closed_deals)) await Relay.applyClosedDeals(db, closed_deals).catch((e) => console.error("[relay] deals:", e.message));
     if (!Array.isArray(quotes)) return res.status(400).json({ error: "quotes array required" });
     if (Array.isArray(specs)) mk.setSpecs(specs);
     const accepted = mk.setQuotes(quotes);
@@ -103,6 +111,8 @@ function ingestRouter(db) {
     // Reply tells the bridge what to stream next.
     const want = mk.getWants(result.activePairs || []);
     want.scanPairs = await scanPairs(db);
+    want.watchTickets = await Relay.watchTickets(db).catch(() => []);
+    want.commands = await Relay.claim(db).catch((e) => { console.error("[relay] claim:", e.message); return []; });
     res.json({ accepted, filled: result.filled || 0, closed: result.closed || 0, want });
   }));
 
@@ -139,6 +149,7 @@ function mountTerminal(app, { requireAuth, requireScannerKey }, db = supabaseAdm
   app.use("/api/terminal/ingest", requireScannerKey, ingestRouter(db));
   app.use("/api/terminal", requireAuth, userRouter(db));
   app.use("/api/edge", requireAuth, require("./edge")(db));
+  app.use("/api/broker", requireAuth, require("./broker")(db));
 }
 
 module.exports = { mountTerminal, userRouter, ingestRouter };

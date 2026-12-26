@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { LogIn, UserPlus } from "lucide-react";
+import { LogIn, UserPlus, ShieldCheck, Radar, LineChart, Lock } from "lucide-react";
+import Logo from "../components/Logo";
 
 export default function Login() {
   const [email, setEmail] = useState("");
@@ -28,14 +29,25 @@ export default function Login() {
     }
   }
 
+  const perks = [[ShieldCheck, "Guardrails that stop emotional trades", "text-emerald-300 bg-emerald-400/15"], [Radar, "A-grade setup scanner across your pairs", "text-sky-300 bg-sky-400/15"], [LineChart, "Journal and reports that show your real edge", "text-amber-300 bg-amber-400/15"], [Lock, "Private. Only you can sign in", "text-rose-300 bg-rose-400/15"]];
   return (
-    <div className="min-h-screen flex items-center justify-center px-4">
-      <form onSubmit={handleSubmit} className="card w-full max-w-sm space-y-4">
-        <div>
-          <h1 className="text-xl font-semibold text-gold">Discipline</h1>
-          <p className="text-sm text-muted">Your personal trading system. Only you have access.</p>
+    <div className="min-h-screen grid lg:grid-cols-2">
+      <div className="hidden lg:flex flex-col justify-center gap-8 p-16 border-r border-line bg-panel/40">
+        <Logo size={52} />
+        <h1 className="text-4xl font-extrabold tracking-tight leading-tight">Trade the plan.<br /><span className="brand-text">Protect the edge.</span></h1>
+        <div className="space-y-3">
+          {perks.map(([Icon, t, c]) => (
+            <p key={t} className="flex items-center gap-3 text-sm text-muted"><span className={`nav-icon ${c}`}><Icon size={16} /></span>{t}</p>
+          ))}
         </div>
-
+      </div>
+      <div className="flex items-center justify-center px-4 py-10">
+      <form onSubmit={handleSubmit} className="card w-full max-w-sm space-y-4">
+        <div className="lg:hidden mb-2"><Logo /></div>
+        <div>
+          <h2 className="text-xl font-bold">{mode === "signin" ? "Welcome back" : "Create your account"}</h2>
+          <p className="text-sm text-muted">Your personal trading system.</p>
+        </div>
         <div>
           <label className="label">Email</label>
           <input
@@ -73,6 +85,7 @@ export default function Login() {
           {mode === "signin" ? "First time? Create an account" : "Already have an account? Sign in"}
         </button>
       </form>
+      </div>
     </div>
   );
 }

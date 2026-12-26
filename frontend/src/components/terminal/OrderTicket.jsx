@@ -2,6 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { terminalApi } from "../../lib/terminalApi";
 import { entryFill, lotsForRisk, riskPerLot, fmtPrice, fmtMoney, snapToTick } from "../../lib/tradeMath";
 
+const EXEC_NOTE = {
+  paper: "\n\nPaper trade, no real money.",
+  demo: "\n\nThis order will be SENT to your MT5 DEMO account.",
+  live: "\n\nREAL MONEY: this order will be SENT to your LIVE MT5 account.",
+};
+
 export default function OrderTicket({ pair, quote, spec, account, criteriaDone, requireChecklist, prefill, atr, external, onDraft, onPlaced, notify }) {
   const [otype, setOtype] = useState("market");
   const [side, setSide] = useState("long");
@@ -87,11 +93,13 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
     else if (calc.rr + 1e-9 < account.minRR) problems.push(`R:R ${calc.rr.toFixed(2)} is below your ${account.minRR} minimum`);
   }
   const ready = !!calc && !!quote && !busy && problems.length === 0;
+  const mode = account?.execution?.mode || "paper";
   const noQuoteMsg = !quote ? (spec.__missing ? "Waiting for contract specs from the bridge…" : "No live price for this instrument (market closed or bridge offline)") : null;
 
   async function submit() {
-    const summary = `${long ? "BUY" : "SELL"} ${calc.lots} ${pair} (${otype}${otype === "market" ? "" : ` @ ${price}`})\nStop ${fmtPrice(slP, spec)}  Target ${fmtPrice(tpP, spec)}\nRisk ${fmtMoney(calc.risk)} (${calc.riskPct.toFixed(2)}%)  R:R ${calc.rr.toFixed(2)}\n\nPaper trade — no real money.`;
+    const summary = `${long ? "BUY" : "SELL"} ${calc.lots} ${pair} (${otype}${otype === "market" ? "" : ` @ ${price}`})\nStop ${fmtPrice(slP, spec)}  Target ${fmtPrice(tpP, spec)}\nRisk ${fmtMoney(calc.risk)} (${calc.riskPct.toFixed(2)}%)  R:R ${calc.rr.toFixed(2)}${EXEC_NOTE[mode]}`;
     if (!window.confirm(summary)) return;
+    if (mode === "live" && !window.confirm("LAST CHECK. This is a REAL-MONEY trade on your live account. Send it?")) return;
     setBusy(true); setBlocked([]);
     try {
       await terminalApi.placeOrder({
@@ -168,10 +176,10 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
       {!calc && blocked.length > 0 && <ul className="tm-problems">{blocked.map((p) => <li key={p}>{p}</li>)}</ul>}
 
       {noQuoteMsg && <ul className="tm-problems"><li>{noQuoteMsg}</li></ul>}
-      <button className={`tm-place ${long ? "buy" : "sell"}`} disabled={!ready} onClick={submit}>
-        {busy ? "Placing…" : `Place ${long ? "BUY" : "SELL"} ${otype === "market" ? "order" : otype}`}
+      <button className={`tm-place ${long ? "buy" : "sell"} ${mode}`} disabled={!ready} onClick={submit}>
+        {busy ? "Placing…" : `${mode === "paper" ? "Place" : mode === "demo" ? "Send to MT5 demo:" : "SEND LIVE:"} ${long ? "BUY" : "SELL"} ${otype === "market" ? "order" : otype}`}
       </button>
-      <p className="tm-hint">Tip: click BUY or SELL to drop a stop and target on the chart, then drag the dashed lines. Paper trading only; nothing is sent to MT5.</p>
+      <p className="tm-hint">Tip: click BUY or SELL to drop a stop and target on the chart, then drag the dashed lines. {mode === "paper" ? "Paper trading: nothing is sent to MT5. Arm an account on the Broker page to trade for real." : mode === "demo" ? `Orders go to MT5 demo ${account.execution.login}. Market orders only. SL and TP are set on the broker.` : `LIVE account ${account.execution.login}. Market orders only. Every guardrail still applies.`}</p>
     </div>
   );
 }

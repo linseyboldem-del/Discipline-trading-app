@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, ChevronDown } from "lucide-react";
-import { terminalApi } from "../lib/terminalApi";
+import { terminalApi, brokerApi } from "../lib/terminalApi";
 import { fmtPrice } from "../lib/tradeMath";
 import ChartPane from "../components/terminal/ChartPane";
 import OrderTicket from "../components/terminal/OrderTicket";
@@ -94,6 +94,16 @@ export default function Terminal() {
       setOpen(o.positions); setPending(p.positions); setAccount(a);
     } catch (e) { /* surfaced by the quotes poll status */ }
   }, []);
+  const seenFail = useRef(new Set());
+  useEffect(() => {
+    const t = setInterval(async () => {
+      try {
+        const { positions } = await brokerApi.failed();
+        for (const f of positions) if (f.relay_error && !seenFail.current.has(f.id)) { seenFail.current.add(f.id); notify(`MT5 did not take the ${f.pair} order: ${f.relay_error}`, "bad"); }
+      } catch { /* ignore */ }
+    }, 4000);
+    return () => clearInterval(t);
+  }, [notify]);
   const refreshClosed = useCallback(async () => {
     try { setClosed((await terminalApi.positions("closed")).positions); } catch { /* ignore */ }
   }, []);
@@ -207,6 +217,11 @@ export default function Terminal() {
         <div className="tm-status" title={anyTick ? "Bridge is connected" : "Start the Discipline Bridge on your Desktop"}>
           <i className={`dot ${anyTick ? "on" : "off"}`} /> {anyTick ? "Bridge connected" : "Bridge offline"}
         </div>
+        {account?.execution && (
+          <Link to="/broker" className={`tm-exec ${account.execution.mode}`} title="Open the Broker page">
+            {account.execution.mode === "paper" ? "PAPER" : `MT5 ${account.execution.mode.toUpperCase()} · ${account.execution.login}`}
+          </Link>
+        )}
         {account && (
           <div className={`tm-badge ${account.tradingAllowed ? "ok" : "bad"}`}>
             {account.tradingAllowed ? "Trading open · No violations" : account.violations[0]}

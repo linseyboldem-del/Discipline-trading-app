@@ -3,6 +3,8 @@ import { createChart, CrosshairMode, LineStyle } from "lightweight-charts";
 import { terminalApi } from "../../lib/terminalApi";
 import { pnlFor, exitFill, fmtPrice, snapToTick } from "../../lib/tradeMath";
 import DrawingLayer from "./DrawingLayer";
+import IndicatorLayer from "./IndicatorLayer";
+import IndicatorMenu, { loadSlots } from "./IndicatorMenu";
 
 const TF_SEC = { M5: 300, M15: 900, H1: 3600, H4: 14400, D1: 86400 };
 
@@ -12,7 +14,7 @@ const toBar = (c) => ({
 });
 
 const THEME = {
-  bg: "#0d1017", text: "#8b93a3", grid: "#1a1f2b", border: "#262c3a",
+  bg: "#0a1124", text: "#8b9aba", grid: "#142039", border: "#22304f",
   up: "#26a69a", down: "#ef5350", buy: "#2f9e5b", sell: "#d9534f", pending: "#d6a53a", signal: "#6ea8fe",
 };
 
@@ -24,6 +26,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
   const linesRef = useRef(new Map()); // key -> { line, drag }
   const dragRef = useRef(null);
   const barsRef = useRef([]);
+  const [slots, setSlots] = useState(loadSlots);
   const [api, setApi] = useState(null); // {chart, series} once created, for the drawing layer
   const latest = useRef({});
   latest.current = { positions, signal, quote, spec, onModify, onError, onDraftMove, onAtr, pair, timeframe, draft };
@@ -252,6 +255,8 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
   return (
     <div className="tm-chartwrap">
       <div ref={boxRef} className="tm-chart" data-testid={`chart-${pair}`} title={interactive ? "Drag the dashed SL / TP lines to move them" : undefined} />
+      {tools && api && <IndicatorLayer chart={api.chart} series={api.series} barsRef={barsRef} slots={slots} />}
+      {tools && <IndicatorMenu slots={slots} setSlots={setSlots} />}
       {tools && api && <DrawingLayer chart={api.chart} series={api.series} barsRef={barsRef} tfSec={TF_SEC[timeframe] || 900} pair={pair} digits={spec.digits} onUseInOrder={onUseInOrder} />}
     </div>
   );
