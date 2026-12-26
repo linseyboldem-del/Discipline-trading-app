@@ -24,7 +24,7 @@ export default function App() {
   return (
     <div className="flex">
       <Nav />
-      <main className="flex-1 p-8 max-w-6xl">
+      <main className="flex-1 min-w-0 p-8 max-w-7xl">
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/signals" element={<Signals />} />

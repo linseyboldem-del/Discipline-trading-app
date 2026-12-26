@@ -20,8 +20,20 @@ function getSession(date = new Date()) {
   return "other";
 }
 
+// MT5 candle timestamps are broker SERVER time that the bridge labels as UTC.
+// XM-style servers run on New York close time: server clock = New York clock + 7h, all year.
+// Reading the wall-clock fields of such a timestamp therefore gives (NY hour + 7).
+function getSessionFromServerTime(date) {
+  const nyHour = (date.getUTCHours() - 7 + 24) % 24;
+  if (nyHour >= 20) return "asian";
+  if (nyHour >= 2 && nyHour < 5) return "london";
+  if (nyHour >= 7 && nyHour < 10) return "ny_am";
+  if (nyHour >= 13 && nyHour < 16) return "ny_pm";
+  return "other";
+}
+
 function isKillZone(date = new Date()) {
   return ["london", "ny_am", "ny_pm"].includes(getSession(date));
 }
 
-module.exports = { getSession, isKillZone };
+module.exports = { getSession, getSessionFromServerTime, isKillZone };

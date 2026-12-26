@@ -9,6 +9,9 @@ export default function Journal() {
   const [editingTrade, setEditingTrade] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [fPair, setFPair] = useState("");
+  const [fOutcome, setFOutcome] = useState("");
+  const [fText, setFText] = useState("");
 
   async function loadTrades() {
     setLoading(true);
@@ -26,6 +29,16 @@ export default function Journal() {
   useEffect(() => {
     loadTrades();
   }, []);
+
+  const pairs = [...new Set(trades.map((t) => t.pair).filter(Boolean))].sort();
+  const shown = trades.filter((t) =>
+    (!fPair || t.pair === fPair) && (!fOutcome || t.outcome === fOutcome) &&
+    (!fText || `${t.notes || ""} ${t.model || ""} ${t.emotion_before || ""}`.toLowerCase().includes(fText.toLowerCase())));
+  const done = shown.filter((t) => t.outcome !== "open");
+  const totalR = done.reduce((a, t) => a + Number(t.realized_r || 0), 0);
+  const winPct = done.length ? Math.round((done.filter((t) => Number(t.realized_r) > 0).length / done.length) * 100) : 0;
+  const planPct = shown.length ? Math.round((shown.filter((t) => t.followed_plan).length / shown.length) * 100) : 0;
+  const rr = (v) => (v == null || v === "" ? "—" : String(Number(Number(v).toFixed(2))));
 
   function openNewTradeForm() {
     setEditingTrade(null);
@@ -67,6 +80,24 @@ export default function Journal() {
         />
       )}
 
+      {trades.length > 0 && (
+        <div className="card flex flex-wrap items-center gap-x-6 gap-y-3">
+          <div><p className="label">Showing</p><p className="font-semibold">{shown.length} trades</p></div>
+          <div><p className="label">Net result</p><p className={`font-semibold ${totalR > 0 ? "text-good" : totalR < 0 ? "text-bad" : ""}`}>{totalR > 0 ? "+" : ""}{totalR.toFixed(2)}R</p></div>
+          <div><p className="label">Win rate</p><p className="font-semibold">{winPct}%</p></div>
+          <div><p className="label">Plan followed</p><p className="font-semibold">{planPct}%</p></div>
+          <div className="flex gap-2 ml-auto flex-wrap">
+            <select className="input !w-auto" value={fPair} onChange={(e) => setFPair(e.target.value)}>
+              <option value="">All pairs</option>{pairs.map((p) => <option key={p}>{p}</option>)}
+            </select>
+            <select className="input !w-auto" value={fOutcome} onChange={(e) => setFOutcome(e.target.value)}>
+              <option value="">All outcomes</option>{["win", "loss", "breakeven", "open"].map((o) => <option key={o}>{o}</option>)}
+            </select>
+            <input className="input !w-48" placeholder="Search notes, model, emotion" value={fText} onChange={(e) => setFText(e.target.value)} />
+          </div>
+        </div>
+      )}
+
       {error && <p className="text-bad">{error}</p>}
       {loading ? (
         <p className="text-muted">Loading...</p>
@@ -91,7 +122,7 @@ export default function Journal() {
               </tr>
             </thead>
             <tbody>
-              {trades.map((t) => (
+              {shown.map((t) => (
                 <tr
                   key={t.id}
                   onClick={() => openEditForm(t)}
@@ -104,17 +135,17 @@ export default function Journal() {
                   <td className="py-2 pr-3">{t.session}</td>
                   <td className="py-2 pr-3">{t.model}</td>
                   <td className="py-2 pr-3">{t.risk_percent}</td>
-                  <td className="py-2 pr-3">{t.planned_rr}</td>
+                  <td className="py-2 pr-3">{rr(t.planned_rr)}</td>
                   <td
                     className={`py-2 pr-3 ${
                       t.realized_r > 0 ? "text-good" : t.realized_r < 0 ? "text-bad" : ""
                     }`}
                   >
-                    {t.realized_r ?? "—"}
+                    {rr(t.realized_r)}
                   </td>
                   <td className="py-2 pr-3 capitalize">{t.outcome}</td>
                   <td className="py-2 pr-3">{t.emotion_before}</td>
-                  <td className="py-2 pr-3">{t.followed_plan ? "Yes" : "No"}</td>
+                  <td className={`py-2 pr-3 ${t.followed_plan ? "text-good" : "text-bad"}`}>{t.followed_plan ? "Yes" : "No"}</td>
                 </tr>
               ))}
             </tbody>

@@ -2,7 +2,10 @@ const { findSwings, inferTrend, detectStructureShift } = require("./structure");
 const { findLiquidityPools, detectLiquiditySweep } = require("./liquidity");
 const { findLatestOrderBlock, findBreakerBlock } = require("./orderBlocks");
 const { findLatestFVG } = require("./fvg");
-const { getSession } = require("./killzone");
+const { getSessionFromServerTime } = require("./killzone");
+
+// 7 significant digits removes float noise (48717.283950000005 -> 48717.28)
+const tidy = (n) => (n == null || !isFinite(n) ? n : Number(Number(n).toPrecision(7)));
 const { gradeSetup } = require("./grading");
 
 function analyzePair(pair, candlesByTimeframe, opts = {}) {
@@ -25,7 +28,7 @@ function analyzePair(pair, candlesByTimeframe, opts = {}) {
   const fvg = findLatestFVG(entryCandles);
 
   const lastCandle = entryCandles[entryCandles.length - 1];
-  const session = getSession(new Date(lastCandle.time));
+  const session = getSessionFromServerTime(new Date(lastCandle.time));
 
   let entry = lastCandle.close;
   let stopLoss = null;
@@ -137,9 +140,9 @@ function analyzePair(pair, candlesByTimeframe, opts = {}) {
     model: graded.model,
     htfBias: htfBiasDirection,
     session,
-    entry,
-    stopLoss,
-    takeProfit,
+    entry: tidy(entry),
+    stopLoss: tidy(stopLoss),
+    takeProfit: tidy(takeProfit),
     plannedRR,
     confluences: graded.confluences,
     reasoning,

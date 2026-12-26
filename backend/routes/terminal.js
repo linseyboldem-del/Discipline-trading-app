@@ -76,6 +76,19 @@ function userRouter(db) {
   return r;
 }
 
+// Pairs chosen in Rules & Settings > Scanner. Cached for a minute; the bridge streams and scans them.
+let scanCache = { at: 0, pairs: [] };
+async function scanPairs(db) {
+  if (Date.now() - scanCache.at < 60000) return scanCache.pairs;
+  try {
+    const { data } = await db.from("scanner_config").select("pairs");
+    const set = new Set();
+    for (const r of data || []) for (const p of r.pairs || []) if (typeof p === "string" && /^[A-Za-z0-9._#&-]{2,24}$/.test(p)) set.add(p);
+    scanCache = { at: Date.now(), pairs: [...set].slice(0, 30) };
+  } catch { scanCache = { at: Date.now(), pairs: scanCache.pairs }; }
+  return scanCache.pairs;
+}
+
 // Bridge -> backend. Guarded by X-Scanner-Key (same key the scanner bridge already uses).
 function ingestRouter(db) {
   const r = express.Router();
@@ -88,7 +101,9 @@ function ingestRouter(db) {
     const accepted = mk.setQuotes(quotes);
     const result = await engine.processTicks(db).catch((e) => { console.error("[terminal] processTicks:", e.message); return {}; });
     // Reply tells the bridge what to stream next.
-    res.json({ accepted, filled: result.filled || 0, closed: result.closed || 0, want: mk.getWants(result.activePairs || []) });
+    const want = mk.getWants(result.activePairs || []);
+    want.scanPairs = await scanPairs(db);
+    res.json({ accepted, filled: result.filled || 0, closed: result.closed || 0, want });
   }));
 
   r.post("/catalog", wrap(async (req, res) => {

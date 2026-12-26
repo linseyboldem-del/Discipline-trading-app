@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import { Zap, RefreshCw, ArrowUpCircle, ArrowDownCircle, ChevronDown } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { Radar, RefreshCw, ArrowUpCircle, ArrowDownCircle, ChevronDown, CandlestickChart } from "lucide-react";
+
+const MODEL_LABEL = { unicorn: "Unicorn (FVG + OB)", ob_fvg: "Order block + FVG", breaker: "Breaker block", other: "Single factor" };
+const SESSION_LABEL = { asian: "Asian", london: "London KZ", ny_am: "NY AM KZ", ny_pm: "NY PM KZ", other: "Off-hours" };
+// 7 significant digits removes float noise from older stored signals (48717.283950000005 -> 48717.28)
+const num = (v) => (v == null || v === "" || isNaN(v) ? "—" : String(Number(Number(v).toPrecision(7))));
 
 const GRADE_STYLES = {
   A: "border-good text-good",
@@ -15,6 +21,8 @@ export default function Signals() {
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState({});
+  const [onlyGoodRR, setOnlyGoodRR] = useState(true);
+  const navigate = useNavigate();
 
   async function loadSignals() {
     setLoading(true);
@@ -60,7 +68,7 @@ export default function Signals() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h2 className="text-xl font-semibold flex items-center gap-2">
-            <Zap className="text-gold" size={22} /> Signals
+            <Radar className="text-gold" size={22} /> Signals
           </h2>
           <p className="text-sm text-muted">
             Heuristic ICT/SMC confluence scan. Grade A requires stacked confluence, HTF bias
@@ -87,6 +95,11 @@ export default function Signals() {
         ))}
       </div>
 
+      <label className="flex items-center gap-2 text-sm text-muted w-fit cursor-pointer">
+        <input type="checkbox" checked={onlyGoodRR} onChange={(e) => setOnlyGoodRR(e.target.checked)} />
+        Hide setups whose planned R:R is below 2 (not worth taking under your rules)
+      </label>
+
       {error && <p className="text-bad">{error}</p>}
       {loading ? (
         <p className="text-muted">Loading...</p>
@@ -97,7 +110,7 @@ export default function Signals() {
         </p>
       ) : (
         <div className="space-y-4">
-          {signals.map((s) => {
+          {signals.filter((s) => !onlyGoodRR || s.planned_rr == null || Number(s.planned_rr) >= 2).map((s) => {
             const r = s.reasoning || {};
             const isOpen = !!expanded[s.id];
             return (
@@ -115,12 +128,16 @@ export default function Signals() {
                         <span className={GRADE_STYLES[s.grade]?.split(" ")[1]}>Grade {s.grade}</span>
                       </p>
                       <p className="text-xs text-muted">
-                        {s.model} · {s.session} · HTF bias: {s.htf_bias} ·{" "}
+                        {MODEL_LABEL[s.model] || s.model} · {SESSION_LABEL[s.session] || s.session} · HTF bias: {s.htf_bias} ·{" "}
                         {new Date(s.created_at).toLocaleString()}
                       </p>
                     </div>
                   </div>
-                  <div className="flex gap-2 text-xs">
+                  <div className="flex gap-2 text-xs items-center">
+                    <button
+                      onClick={() => { try { localStorage.setItem("term_pair", s.pair); } catch { /* ignore */ } navigate("/terminal"); }}
+                      className="px-2 py-1 rounded border border-gold text-gold flex items-center gap-1"
+                    ><CandlestickChart size={12} /> Open in Terminal</button>
                     {["acted_on", "skipped"].map((st) => (
                       <button
                         key={st}
@@ -136,10 +153,10 @@ export default function Signals() {
                 </div>
 
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3 text-sm">
-                  <Stat label="Entry" value={s.entry} />
-                  <Stat label="Stop Loss" value={s.stop_loss} />
-                  <Stat label="Take Profit" value={s.take_profit} />
-                  <Stat label="Planned R:R" value={s.planned_rr} />
+                  <Stat label="Entry" value={num(s.entry)} />
+                  <Stat label="Stop Loss" value={num(s.stop_loss)} />
+                  <Stat label="Take Profit" value={num(s.take_profit)} />
+                  <Stat label="Planned R:R" value={s.planned_rr == null ? "no target" : s.planned_rr} />
                 </div>
 
                 <div className="mt-3">

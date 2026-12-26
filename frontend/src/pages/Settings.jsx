@@ -30,6 +30,7 @@ export default function Settings() {
   const [scannerExists, setScannerExists] = useState(false);
   const [scannerSaved, setScannerSaved] = useState(false);
   const [scannerError, setScannerError] = useState("");
+  const [newPair, setNewPair] = useState("");
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -40,7 +41,9 @@ export default function Settings() {
         data: { user },
       } = await supabase.auth.getUser();
 
-      const { data, error } = await supabase.from("rules").select("*").eq("user_id", user.id).maybeSingle();
+      // limit(1): if duplicate rows ever exist, use the newest instead of failing with
+      // "JSON object requested, multiple (or no) rows returned"
+      const { data, error } = await supabase.from("rules").select("*").eq("user_id", user.id).order("updated_at", { ascending: false }).limit(1).maybeSingle();
       if (error) setError(error.message);
       if (data) {
         setRules(data);
@@ -51,6 +54,7 @@ export default function Settings() {
         .from("scanner_config")
         .select("*")
         .eq("user_id", user.id)
+        .limit(1)
         .maybeSingle();
       if (scannerErr) setScannerError(scannerErr.message);
       if (scannerRow) {
@@ -99,6 +103,13 @@ export default function Settings() {
   function togglePair(p) {
     const has = scannerConfig.pairs.includes(p);
     setScanner("pairs", has ? scannerConfig.pairs.filter((x) => x !== p) : [...scannerConfig.pairs, p]);
+  }
+
+  function addPair() {
+    const sym = newPair.trim();
+    if (!sym) return;
+    if (!scannerConfig.pairs.includes(sym)) setScanner("pairs", [...scannerConfig.pairs, sym]);
+    setNewPair("");
   }
 
   function toggleTimeframe(tf) {
@@ -241,14 +252,27 @@ export default function Settings() {
       <form onSubmit={handleSaveScanner} className="card space-y-5">
         <div>
           <label className="label">Pairs to scan</label>
-          <div className="flex flex-wrap gap-3">
-            {["GOLD", "EURUSD", "GBPUSD", "USDJPY", "US30Cash", "Nasdaq", "BTCUSD", "GER40Cash"].map((p) => (
-              <label key={p} className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={scannerConfig.pairs.includes(p)} onChange={() => togglePair(p)} />
+          <div className="flex flex-wrap gap-2 mb-2">
+            {scannerConfig.pairs.map((p) => (
+              <span key={p} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-line text-sm">
                 {p}
-              </label>
+                <button type="button" title="Remove" className="text-muted hover:text-bad" onClick={() => togglePair(p)}>×</button>
+              </span>
             ))}
           </div>
+          <div className="flex gap-2">
+            <input
+              className="input"
+              placeholder="Add a symbol exactly as MT5 names it, e.g. XAGUSD, US100, USDCAD"
+              value={newPair}
+              onChange={(e) => setNewPair(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addPair(); } }}
+            />
+            <button type="button" className="btn-secondary" onClick={addPair}>Add</button>
+          </div>
+          <p className="text-xs text-muted mt-1">
+            Tip: open the Terminal's symbol search to see every exact name your broker offers. The bridge picks up changes here automatically within a minute.
+          </p>
         </div>
 
         <div>

@@ -177,7 +177,8 @@ def main():
                 connected = True
                 print("Connected to MT5.")
 
-            symbols = list(dict.fromkeys(PAIRS + [s for s in want.get("symbols", [])]))[:MAX_STREAM]
+            core = list(dict.fromkeys(PAIRS + want.get("scanPairs", [])))
+            symbols = list(dict.fromkeys(core + [s for s in want.get("symbols", [])]))[:MAX_STREAM]
             fresh = [s for s in symbols if s not in selected]
             for s in fresh:
                 if mt5.symbol_select(s, True):
@@ -209,7 +210,7 @@ def main():
                 print(f"Instrument catalog sent: {n} symbols.")
 
             if loop_start - last_candle >= CANDLE_SECONDS:
-                wanted = {(p, tf) for p in PAIRS for tf in TIMEFRAMES}
+                wanted = {(p, tf) for p in core for tf in TIMEFRAMES}
                 wanted |= {(c["pair"], c["timeframe"]) for c in want.get("candles", [])}
                 batch = collect_candles(mt5, sorted(wanted), lambda p, tf: LIVE_CANDLES if (p, tf) in backfilled else BACKFILL_CANDLES)
                 total = 0
