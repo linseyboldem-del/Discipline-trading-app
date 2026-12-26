@@ -1,21 +1,30 @@
 import { NavLink } from "react-router-dom";
-import { LayoutDashboard, NotebookPen, ShieldCheck, Brain, Settings, LogOut, CandlestickChart, Radar, Sun, Moon } from "lucide-react";
+import { LayoutDashboard, NotebookPen, ShieldCheck, Brain, Settings, LogOut, CandlestickChart, Radar, Sun, Moon, Sunrise, Newspaper, Lock, BookOpen, HeartPulse, Sparkles, GraduationCap } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { useTheme } from "../lib/ThemeContext";
 
 const groups = [
   { title: "Trade", links: [
+    { to: "/today", label: "Today", icon: Sunrise },
     { to: "/terminal", label: "Terminal", icon: CandlestickChart, accent: true },
     { to: "/signals", label: "Signals", icon: Radar },
     { to: "/checklist", label: "Pre-Trade Check", icon: ShieldCheck },
+    { to: "/news", label: "News", icon: Newspaper },
   ] },
   { title: "Review", links: [
     { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
     { to: "/journal", label: "Journal", icon: NotebookPen },
     { to: "/coach", label: "AI Coach", icon: Brain },
+    { to: "/reports", label: "Reports", icon: Sparkles },
   ] },
   { title: "System", links: [
+    { to: "/guardrails", label: "Guardrails", icon: Lock },
     { to: "/settings", label: "Rules & Settings", icon: Settings },
+  ] },
+  { title: "Grow", links: [
+    { to: "/notebook", label: "Notebook", icon: BookOpen },
+    { to: "/sanctuary", label: "Sanctuary", icon: HeartPulse },
+    { to: "/academy", label: "Academy", icon: GraduationCap },
   ] },
 ];
 

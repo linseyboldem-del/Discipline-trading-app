@@ -138,6 +138,7 @@ function ingestRouter(db) {
 function mountTerminal(app, { requireAuth, requireScannerKey }, db = supabaseAdmin) {
   app.use("/api/terminal/ingest", requireScannerKey, ingestRouter(db));
   app.use("/api/terminal", requireAuth, userRouter(db));
+  app.use("/api/edge", requireAuth, require("./edge")(db));
 }
 
 module.exports = { mountTerminal, userRouter, ingestRouter };

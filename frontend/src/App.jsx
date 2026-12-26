@@ -9,6 +9,13 @@ import Journal from "./pages/Journal";
 import Coach from "./pages/Coach";
 import Settings from "./pages/Settings";
 import Terminal from "./pages/Terminal";
+import Today from "./pages/Today";
+import News from "./pages/News";
+import Notebook from "./pages/Notebook";
+import Sanctuary from "./pages/Sanctuary";
+import Reports from "./pages/Reports";
+import Academy from "./pages/Academy";
+import Guardrails from "./pages/Guardrails";
 
 export default function App() {
   const { session, loading } = useAuth();
@@ -33,6 +40,13 @@ export default function App() {
           <Route path="/coach" element={<Coach />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/terminal" element={<Terminal />} />
+          <Route path="/today" element={<Today />} />
+          <Route path="/news" element={<News />} />
+          <Route path="/notebook" element={<Notebook />} />
+          <Route path="/sanctuary" element={<Sanctuary />} />
+          <Route path="/reports" element={<Reports />} />
+          <Route path="/academy" element={<Academy />} />
+          <Route path="/guardrails" element={<Guardrails />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

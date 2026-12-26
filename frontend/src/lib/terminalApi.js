@@ -39,3 +39,9 @@ export const terminalApi = {
   cancel: (id) => call(`/api/terminal/orders/${id}`, { method: "DELETE" }),
   signals: () => call("/api/scanner/signals?limit=50"),
 };
+
+// ---- edge extras (news, reports) ----
+export const edgeApi = {
+  news: (refresh) => call(`/api/edge/news${refresh ? "?refresh=1" : ""}`),
+  report: (period) => call(`/api/edge/report?period=${period}`),
+};

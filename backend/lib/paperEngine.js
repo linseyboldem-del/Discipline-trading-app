@@ -3,17 +3,21 @@
 const M = require("./paperMath");
 
 const Mk = require("./market");
+const G = require("./guardrails");
+const News = require("./news");
 const { setQuotes, setSpecs, getQuote, getSpec, hasSpec, isLive } = Mk;
 
 // ---- context ---------------------------------------------------------------
 async function loadContext(db, userId, now = new Date()) {
   const [profile, rules, positions] = await Promise.all([
     db.from("profiles").select("account_size,timezone").eq("id", userId).maybeSingle(),
-    db.from("rules").select("*").eq("user_id", userId).maybeSingle(),
+    db.from("rules").select("*").eq("user_id", userId).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
     db.from("paper_positions").select("*").eq("user_id", userId).in("status", ["pending", "open", "closed"]),
   ]);
   for (const r of [profile, rules, positions]) if (r.error) throw new Error(r.error.message);
 
+  let edge = null;
+  try { const r = await db.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); edge = r?.data?.data || null; } catch { /* table not created yet: defaults */ }
   const start = Number(profile.data?.account_size) || 10000;
   const tz = profile.data?.timezone || "Africa/Nairobi";
   const all = positions.data || [];
@@ -32,7 +36,7 @@ async function loadContext(db, userId, now = new Date()) {
     const q = getQuote(p.pair);
     if (q && hasSpec(p.pair)) floating += M.pnlFor(p.direction, Number(p.entry_price), M.exitFill(p.direction, q), Number(p.lots), getSpec(p.pair));
   }
-  return { rules: { ...M.DEFAULT_RULES, ...(rules.data || {}) }, balance, startBalance, floating, equity: balance + floating, open, pending, closed, todayClosed, todayOpened, dayStart, startingCapital: start };
+  return { edge, tz, rules: { ...M.DEFAULT_RULES, ...(rules.data || {}) }, balance, startBalance, floating, equity: balance + floating, open, pending, closed, todayClosed, todayOpened, dayStart, startingCapital: start };
 }
 
 async function getAccount(db, userId, now = new Date()) {
@@ -42,12 +46,17 @@ async function getAccount(db, userId, now = new Date()) {
   const violations = [];
   if (todayPnl <= -lossLimit + 1e-9) violations.push("Daily loss limit hit — stop trading for today");
   if (c.todayOpened.length >= Number(c.rules.max_trades_per_day)) violations.push("Daily trade limit used");
+  violations.push(...G.accountReasons({ edge: c.edge, now, tz: c.tz, todayClosed: c.todayClosed, closedAll: c.closed, startingCapital: c.startingCapital, startOfDayFn: M.startOfDay }));
+  const ed = G.withDefaults(c.edge);
+  const nx = News.nextHigh(now.getTime(), ed.news_impacts);
   return {
     balance: c.balance, equity: c.equity, floating: c.floating, startingCapital: c.startingCapital,
     todayClosedPnl: todayPnl, tradesUsed: c.todayOpened.length, maxTrades: Number(c.rules.max_trades_per_day),
     dailyLossLimit: lossLimit, maxRiskPct: Number(c.rules.max_risk_percent), minRR: Number(c.rules.min_risk_reward),
     allowedSessions: c.rules.allowed_sessions, violations, tradingAllowed: violations.length === 0,
     session: M.sessionOf(now),
+    nextNews: nx ? { title: nx.title, currency: nx.currency, impact: nx.impact, time: nx.time } : null,
+    newsBlockMinutes: ed.news_block_enabled ? Number(ed.news_block_minutes) : 0,
   };
 }
 
@@ -165,11 +174,14 @@ async function placeOrder(db, userId, input, now = new Date()) {
   const riskAmount = lots * M.riskPerLot(price, sl, spec);
   const rr = tp != null ? Math.abs(tp - price) / Math.abs(price - sl) : null;
 
+  await News.ensure().catch(() => {});
   const reasons = M.checkOrderAgainstRules({
     rules: ctx.rules, balance: ctx.balance, startBalance: ctx.startBalance, todayClosed: ctx.todayClosed,
     todayOpenedCount: ctx.todayOpened.length + ctx.pending.length, riskAmount, rr, now,
     checklistOk: !!input.checklistOk, requireChecklist: input.requireChecklist !== false,
   });
+  reasons.push(...G.accountReasons({ edge: ctx.edge, now, tz: ctx.tz, todayClosed: ctx.todayClosed, closedAll: ctx.closed, startingCapital: ctx.startingCapital, startOfDayFn: M.startOfDay }));
+  reasons.push(...G.orderReasons({ edge: ctx.edge, pair, now }));
   if (reasons.length) throw new OrderError("Order blocked by your rules", 422, reasons);
 
   const row = {

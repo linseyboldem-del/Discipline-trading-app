@@ -41,7 +41,7 @@ router.post("/analyze", async (req, res) => {
     .from("rules")
     .select("*")
     .eq("user_id", userId)
-    .maybeSingle();
+    .limit(1).maybeSingle();
 
   const tradesForPrompt = trades.map((t) => ({
     date: t.trade_date,

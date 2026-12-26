@@ -15,7 +15,7 @@ router.post("/", async (req, res) => {
     .from("rules")
     .select("*")
     .eq("user_id", userId)
-    .maybeSingle();
+    .limit(1).maybeSingle();
 
   if (rulesErr) return res.status(500).json({ error: rulesErr.message });
   if (!rules) return res.status(400).json({ error: "No rules configured yet. Set them up in Settings first." });
@@ -27,7 +27,7 @@ router.post("/", async (req, res) => {
     .select("*")
     .eq("user_id", userId)
     .eq("trade_date", today)
-    .maybeSingle();
+    .limit(1).maybeSingle();
 
   if (summaryErr) return res.status(500).json({ error: summaryErr.message });
 
@@ -38,7 +38,7 @@ router.post("/", async (req, res) => {
     .eq("outcome", "loss")
     .order("created_at", { ascending: false })
     .limit(1)
-    .maybeSingle();
+    .limit(1).maybeSingle();
 
   const minutesSinceLastLoss = lastLoss
     ? Math.round((Date.now() - new Date(lastLoss.created_at).getTime()) / 60000)
