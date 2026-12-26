@@ -148,3 +148,6 @@
 .tm-bottom.collapsed{height:auto;min-height:0}
 .tm-collapse{background:#16213c;border:1px solid #26365a;color:#c8d3ee;border-radius:5px;width:26px;height:24px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;margin:0 6px}
 .tm-collapse:hover{background:#1f2e52;color:#f5d27a}
+.tm-dash.kv{background:#131722f2;border-color:#434651}.tm-dash.kv .tm-dash-h{background:#1e222d;color:#e6a100;text-align:left}
+.tm-dash.kv .tm-dash-r{justify-content:flex-start;gap:8px;border-top:1px solid #2a2e39;padding:2px 6px}
+.tm-dash.kv .tm-dash-r span{width:100px;flex:none;color:#9598a1}.tm-dash.kv .tm-dash-r b{text-align:left;font-weight:500;white-space:nowrap}

@@ -77,19 +77,33 @@ const GREEN = "#26a69a", RED = "#ef5350", BLUE = "#2962ff";
 // ═════════════════════════════════════════════════════════════════════
 // 1. K-PRECISION — liquidity sweep → EMA 9/21 shift
 // ═════════════════════════════════════════════════════════════════════
-export function kPrecision(bars, p) {
+export function kPrecision(bars, p, ctx) {
   const out = EMPTY(), n = bars.length, tf = chartSecs(bars), intraday = tf < DAY;
   const atr = atrArr(bars), c = closes(bars), eF = emaArr(c, p.fast), eS = emaArr(c, p.slow), e200 = emaArr(c, 200);
-  const htfSec = tf <= 300 ? 3600 : tf <= 1800 ? 14400 : tf <= 14400 ? DAY : WEEK, bias = htfBias(bars, htfSec);
+  const auto = tf <= 300 ? 3600 : tf <= 1800 ? 14400 : tf <= 14400 ? DAY : WEEK;
+  const htfSec = [auto, 3600, 14400, DAY, WEEK][p.htf] || auto;
   const htfName = htfSec === 3600 ? "1H" : htfSec === 14400 ? "4H" : htfSec === DAY ? "Daily" : "Weekly";
+  // HTF trend: previous COMPLETED higher-timeframe candle, close vs EMA. Real HTF candles from the server when we have them.
+  const ext = ctx?.htf?.[htfSec];
+  let bias;
+  if (ext && ext.length >= 5 && htfSec !== WEEK) {
+    const he = emaArr(ext.map((b) => b.close), p.htfLen); let k = -1;
+    const pos = new Array(n);
+    for (let i = 0; i < n; i++) { const cur = bucketKey(bars[i].time, htfSec); while (k + 1 < ext.length && ext[k + 1].time < cur) k++; pos[i] = k; }
+    bias = (i) => { const q = pos[i]; return q >= 0 && num(he[q]) ? (ext[q].close > he[q] ? 1 : ext[q].close < he[q] ? -1 : 0) : 0; };
+  } else bias = htfBias(bars, htfSec, p.htfLen);
+  const vwMode = tf <= 1800 ? "Session" : tf <= 14400 ? "Week" : "Month";
   const vw = vwapArr(bars, tf <= 1800 ? (t) => Math.floor(t / DAY) : tf <= 14400 ? (t) => bucketKey(t, WEEK) : monthKey);
   const pd = prevDayAt(bars), piv = p.swing, pl = pivots(bars.map((b) => b.low), piv, false), ph = pivots(bars.map((b) => b.high), piv, true);
   const lo10 = (i) => Math.min(...bars.slice(Math.max(0, i - 9), i + 1).map((b) => b.low)), hi10 = (i) => Math.max(...bars.slice(Math.max(0, i - 9), i + 1).map((b) => b.high));
   const minGrade = p.minGrade, gradeOK = (s) => minGrade <= 0 || (minGrade === 1 && s >= 70) || (minGrade >= 2 && s >= 90), gradeOf = (s) => (s >= 90 ? "A+" : s >= 70 ? "A" : "B");
+  const inLonAt = (i) => { const h = nyHour(bars[i].time); return h >= 2 && h < 5; }, inNyAt = (i) => { const h = nyHour(bars[i].time); return h >= 7 && h < 11; };
 
   let ssl = [], bsl = [], pdlTaken = false, pdhTaken = false, curDay = null;
-  let bPend = null, sPend = null, bSw = null, sSw = null, lastSig = -1e9;
-  const open = [], done = [];
+  let bPend = null, sPend = null, bSw = null, sSw = null, lastSig = -1e9, lastOpenTxt = "—", lastResult = "—", lastBNow = -1, lastSNow = -1;
+  const open = [], done = [], texts = (out.texts = []), sigDays = [];
+  const st = { nAll: 0, netR: 0, nW: 0, nW1: 0, nW2: 0, nWF: 0, netRW: 0, nC: 0, nC1: 0, nC2: 0, nCF: 0, netRC: 0, gAp: 0, rAp: 0, gA: 0, rA: 0, gB: 0, rB: 0, skip: 0 };
+  const chip = (time, price, text, bg, pos, extra = {}) => texts.push({ time, price, text, bg, color: "#fff", pos, fs: 9, ...extra });
 
   const t = (i) => bars[i].time;
   for (let i = 1; i < n; i++) {
@@ -109,14 +123,20 @@ export function kPrecision(bars, p) {
           if (p.be === 0) tr.stop = tr.stage >= 2 ? tr.tp1 : tr.entry; else if (p.be === 1 && tr.stage >= 2) tr.stop = tr.entry;
         }
         if (tr.stage >= tr.goal) { fin = true; exitPx = tr.goal === 3 ? tr.tp3 : tr.tp2; res = `TP${tr.goal} full target`; }
-        else if (i - tr.start >= p.maxBars) { fin = true; exitPx = b.close; res = "Time exit"; }
+        else if (i - tr.start >= p.maxBars) { fin = true; exitPx = b.close; res = "Time exit" + (tr.stage > 0 ? ` (TP${tr.stage})` : ""); }
       }
       if (fin) {
         const part = 1 / tr.goal, tps = [tr.tp1, tr.tp2, tr.tp3]; let rr = 0;
         for (let q = 1; q <= tr.goal; q++) if (tr.stage >= q) rr += (part * Math.abs(tps[q - 1] - tr.entry)) / tr.risk;
         rr += (1 - tr.stage * part) * (((exitPx - tr.entry) * tr.dir) / tr.risk);
         tr.endI = i; tr.rr = rr; tr.res = res; done.push(tr); open.splice(k, 1);
-        out.markers.push({ time: t(i), position: tr.dir === 1 ? "aboveBar" : "belowBar", shape: "circle", color: rr >= 0 ? GREEN : RED, text: `${rr >= 0 ? "✓" : "✗"} ${rr >= 0 ? "+" : ""}${rr.toFixed(1)}R` });
+        st.nAll++; st.netR += rr;
+        if (tr.grade === "A+") { st.gAp++; st.rAp += rr; } else if (tr.grade === "A") { st.gA++; st.rA += rr; } else { st.gB++; st.rB += rr; }
+        if (tr.aligned) { st.nW++; st.netRW += rr; if (tr.stage >= 1) st.nW1++; if (tr.stage >= 2) st.nW2++; if (tr.stage >= tr.goal) st.nWF++; }
+        else { st.nC++; st.netRC += rr; if (tr.stage >= 1) st.nC1++; if (tr.stage >= 2) st.nC2++; if (tr.stage >= tr.goal) st.nCF++; }
+        const txt = `${res}  ${rr >= 0 ? "+" : ""}${(Math.round(rr * 100) / 100).toString()}R`;
+        lastResult = `${tr.dir === 1 ? "LONG" : "SHORT"} ${txt}`;
+        chip(t(i), tr.dir === 1 ? b.high : b.low, `${rr >= 0 ? "✓" : "✗"} ${txt}`, rr >= 0 ? "#089981" : "#f23645", tr.dir === 1 ? "above" : "below", { fs: 10 });
       }
     }
     // 2. liquidity levels
@@ -135,8 +155,8 @@ export function kPrecision(bars, p) {
       bPend.ext = Math.min(bPend.ext, b.low);
       if (b.close > bPend.lv) {
         bNow = true; bSw = { bar: i, ext: bPend.ext, src: bPend.src };
-        out.segments.push({ t1: t(bPend.from ?? Math.max(0, bPend.bar - 5)), t2: t(i), price: bPend.lv, color: GREEN, style: 3, text: "", sw: 1 });
-        out.markers.push({ time: t(i), position: "belowBar", shape: "arrowUp", color: GREEN, sw: 1, text: bPend.src === "previous-day low" ? "✕ PDL" : "✕ SSL" });
+        out.segments.push({ t1: t(bPend.from ?? Math.max(0, bPend.bar - 5)), t2: t(i), price: bPend.lv, color: GREEN, style: 3, text: "", sw: 1, opacity: 0.7 });
+        chip(t(i), bPend.ext, bPend.src === "previous-day low" ? "✕ PDL" : "✕ SSL", GREEN, "below", { bgOp: 0.45, fs: 8, sw: 1 });
         bPend = null;
       } else if (i - bPend.bar >= p.reclaim - 1) bPend = null;
     }
@@ -146,22 +166,25 @@ export function kPrecision(bars, p) {
       sPend.ext = Math.max(sPend.ext, b.high);
       if (b.close < sPend.lv) {
         sNow = true; sSw = { bar: i, ext: sPend.ext, src: sPend.src };
-        out.segments.push({ t1: t(sPend.from ?? Math.max(0, sPend.bar - 5)), t2: t(i), price: sPend.lv, color: RED, style: 3, text: "", sw: 1 });
-        out.markers.push({ time: t(i), position: "aboveBar", shape: "arrowDown", color: RED, sw: 1, text: sPend.src === "previous-day high" ? "✕ PDH" : "✕ BSL" });
+        out.segments.push({ t1: t(sPend.from ?? Math.max(0, sPend.bar - 5)), t2: t(i), price: sPend.lv, color: RED, style: 3, text: "", sw: 1, opacity: 0.7 });
+        chip(t(i), sPend.ext, sPend.src === "previous-day high" ? "✕ PDH" : "✕ BSL", RED, "above", { bgOp: 0.45, fs: 8, sw: 1 });
         sPend = null;
       } else if (i - sPend.bar >= p.reclaim - 1) sPend = null;
     }
     if (sSw && !sNow && b.close > sSw.ext) sSw = null;
+    if (bNow) lastBNow = i; if (sNow) lastSNow = i;
     // 4. signals
     if (eF[i] == null || eS[i] == null || eF[i - 1] == null || eS[i - 1] == null) continue;
     const crossUp = eF[i - 1] <= eS[i - 1] && eF[i] > eS[i], crossDn = eF[i - 1] >= eS[i - 1] && eF[i] < eS[i];
-    const cd = i - lastSig >= p.cool, inLon = nyHour(b.time) >= 2 && nyHour(b.time) < 5, inNy = nyHour(b.time) >= 7 && nyHour(b.time) < 11, inSess = inLon || inNy;
+    const cd = i - lastSig >= p.cool, inLon = inLonAt(i), inNy = inNyAt(i), inSess = inLon || inNy;
     const bRecent = bSw && i - bSw.bar <= p.win, sRecent = sSw && i - sSw.bar <= p.win;
     const longRev = crossUp && bRecent, longCont = p.cont && bNow && eF[i] > eS[i] && b.close > eF[i];
     const shortRev = crossDn && sRecent, shortCont = p.cont && sNow && eF[i] < eS[i] && b.close < eF[i];
     const longRaw = p.needSweep ? longRev || longCont : crossUp, shortRaw = p.needSweep ? shortRev || shortCont : crossDn;
+    let longSig = false;
     for (const dir of [1, -1]) {
       if (!(dir === 1 ? longRaw : shortRaw)) continue;
+      if (dir === -1 && longSig) continue;
       const sw = dir === 1 ? bSw : sSw, rec = dir === 1 ? bRecent : sRecent, aligned = bias(i) === dir;
       let sl = dir === 1 ? (rec ? sw.ext : lo10(i)) - A * p.slBuf : (rec ? sw.ext : hi10(i)) + A * p.slBuf;
       if (dir === 1 ? b.close - sl < A * p.minRisk : sl - b.close < A * p.minRisk) sl = b.close - dir * A * p.minRisk;
@@ -169,35 +192,73 @@ export function kPrecision(bars, p) {
       const pdSwept = rec && sw.src === (dir === 1 ? "previous-day low" : "previous-day high");
       const vwPts = (dir === 1 ? b.close > vw[i] : b.close < vw[i]) ? 10 : 0, score = 50 + (aligned ? 20 : 0) + vwPts + (num(e200[i]) && (dir === 1 ? b.close > e200[i] : b.close < e200[i]) ? 10 : 0) + (inSess ? 10 : 0) + (pdSwept ? 10 : 0);
       const counterOK = aligned || p.counter !== 0;
-      if (!(cd && gradeOK(score) && counterOK && (!p.sessOnly || inSess) && rsk <= A * p.maxRisk)) continue;
-      lastSig = i;
+      if (!(cd && gradeOK(score) && counterOK && (!p.sessOnly || inSess) && rsk <= A * p.maxRisk)) { st.skip++; continue; }
+      lastSig = i; if (dir === 1) longSig = true;
+      sigDays.push(day);
       const g = gradeOf(score), goal = aligned || p.counter === 2 ? 3 : 2, e = b.close;
       const tp1 = e + dir * rsk * p.tp1, tp2 = e + dir * rsk * p.tp2, tp3 = goal === 3 ? e + dir * rsk * p.tp3 : tp2;
-      out.markers.push({ time: t(i), position: dir === 1 ? "belowBar" : "aboveBar", shape: dir === 1 ? "arrowUp" : "arrowDown", color: aligned ? (dir === 1 ? GREEN : RED) : BLUE, text: `${dir === 1 ? "BUY" : "SELL"} ${g}` });
-      if (open.length < p.maxOpen) open.push({ dir, start: i, entry: e, stop: sl, tp1, tp2, tp3, risk: rsk, stage: 0, goal, aligned, grade: g, endI: null });
+      chip(t(i), dir === 1 ? b.low - A * 0.35 : b.high + A * 0.35, `${dir === 1 ? "▲ BUY" : "▼ SELL"} ${g}`, aligned ? (dir === 1 ? "#089981" : "#f23645") : BLUE, dir === 1 ? "below" : "above", { fs: 10 });
+      if (open.length < p.maxOpen) { open.push({ dir, start: i, entry: e, stop: sl, tp1, tp2, tp3, risk: rsk, stage: 0, goal, aligned, grade: g, endI: null }); lastOpenTxt = `${dir === 1 ? "LONG" : "SHORT"} ${g} @ ${fmt(e)}`; }
+      if (dir === 1) bSw = null; else sSw = null;
     }
   }
   // sweep marks: only the recent ones, so the chart stays readable
-  { const from = bars[Math.max(0, n - p.sweepBars)].time; out.segments = out.segments.filter((x) => !x.sw || x.t2 >= from); out.markers = out.markers.filter((x) => !x.sw || x.time >= from); }
-  // position boxes (last N trades)
-  const all = [...done, ...open].sort((a, b) => a.start - b.start).slice(-p.keep);
-  for (const tr of all) {
-    const pc = tr.goal === 3 ? "#089981" : BLUE, tgt = tr.goal === 3 ? tr.tp3 : tr.tp2, t1 = bars[tr.start].time, t2 = tr.endI != null ? bars[tr.endI].time : null, r = tr.risk;
-    out.zones.push({ t1, t2, top: Math.max(tr.entry, tgt), bottom: Math.min(tr.entry, tgt), color: pc, label: `${tr.dir === 1 ? "LONG" : "SHORT"} ${tr.grade}${tr.aligned ? "" : " · counter"}` });
-    out.zones.push({ t1, t2, top: Math.max(tr.entry, tr.stop), bottom: Math.min(tr.entry, tr.stop), color: RED, label: "" });
-    out.segments.push({ t1, t2, price: tr.entry, color: "#9aa3b2", width: 2, text: `Entry ${fmt(tr.entry)}` });
-    out.segments.push({ t1, t2, price: tr.tp1, color: pc, style: 2, text: `TP1 ${fmt(tr.tp1)}` });
-    if (tr.goal === 3) out.segments.push({ t1, t2, price: tr.tp2, color: pc, style: 2, text: `TP2 ${fmt(tr.tp2)}` });
-    out.segments.push({ t1, t2, price: tgt, color: pc, text: `TP${tr.goal} ${fmt(tgt)} (${(Math.abs(tgt - tr.entry) / r).toFixed(1)}R)` });
-    out.segments.push({ t1, t2, price: tr.stop, color: RED, text: `SL ${fmt(tr.stop)}` });
+  { const from = bars[Math.max(0, n - p.sweepBars)].time; out.segments = out.segments.filter((x) => !x.sw || x.t2 >= from); out.texts = texts.filter((x) => !x.sw || x.time >= from); }
+  // position boxes (last N trades), drawn the way the Pine script draws them
+  const lastT = bars[n - 1].time, all = [...done, ...open].sort((a, b) => a.start - b.start).slice(-p.keep);
+  if (p.showPos) for (const tr of all) {
+    const pc = tr.goal === 3 ? "#089981" : BLUE, tgt = tr.goal === 3 ? tr.tp3 : tr.tp2, t1 = bars[tr.start].time, t2 = tr.endI != null ? bars[tr.endI].time : lastT, r = tr.risk, R = (v) => (Math.abs(v - tr.entry) / r).toFixed(2).replace(/\.?0+$/, "");
+    out.zones.push({ t1, t2, top: Math.max(tr.entry, tgt), bottom: Math.min(tr.entry, tgt), color: pc, label: "", fill: 0.18 });
+    out.zones.push({ t1, t2, top: Math.max(tr.entry, tr.stop), bottom: Math.min(tr.entry, tr.stop), color: "#f23645", label: "", fill: 0.18 });
+    out.segments.push({ t1, t2, price: tr.entry, color: "#787b86", width: 2 });
+    out.segments.push({ t1, t2, price: tr.tp1, color: pc, style: 2, text: `TP1 ${fmt(tr.tp1)} (${R(tr.tp1)}R)`, chip: 1, opacity: 0.85 });
+    if (tr.goal === 3) out.segments.push({ t1, t2, price: tr.tp2, color: pc, style: 2, text: `TP2 ${fmt(tr.tp2)} (${R(tr.tp2)}R)`, chip: 1, opacity: 0.85 });
+    texts.push({ time: t1, price: tgt, text: `${tr.dir === 1 ? "LONG" : "SHORT"} ${tr.grade} - ${tr.aligned ? "with " + htfName + " trend" : "counter-trend"}\nEntry ${fmt(tr.entry)}\nTP${tr.goal} ${fmt(tgt)} (${R(tgt)}R) final`, bg: pc, color: "#fff", align: "start", pos: tr.dir === 1 ? "above" : "below", fs: 9 });
+    texts.push({ time: t1, price: tr.stop, text: `SL ${fmt(tr.stop)} (-1R)`, bg: "#f23645", color: "#fff", align: "start", pos: tr.dir === 1 ? "below" : "above", fs: 9 });
   }
+  out.texts = texts.filter((x) => !x.sw || x.time >= bars[Math.max(0, n - p.sweepBars)].time);
   // lines
   const mk = (arr) => arr.map((v, i) => ({ time: bars[i].time, value: v }));
-  out.lines.push(lineOf("ef", "#f5b842", 1, mk(eF)), lineOf("es", "#38bdf8", 1, mk(eS)));
-  if (p.e200) out.lines.push(lineOf("e200", "#a78bfa", 2, mk(e200)));
-  if (p.showVwap) out.lines.push(lineOf("vw", "#2dd4bf", 1, mk(vw), 2));
-  if (p.showPD && n > 1 && intraday) { const P = pd(n - 1); if (P) out.levels.push({ price: P.h, color: "#fb7185", title: "PDH", style: 2 }, { price: P.l, color: "#fb7185", title: "PDL", style: 2 }); }
-  out.note = `K-Precision · trend filter ${htfName} (built from loaded candles)`;
+  out.lines.push(lineOf("ef", "#00bcd4", 1, mk(eF)), lineOf("es", "#ff9800", 1, mk(eS)));
+  out.fills = [{ pts: bars.map((b, i) => ({ time: b.time, a: eF[i], b: eS[i] })).filter((q) => num(q.a) && num(q.b)), up: "#089981", dn: "#f23645", op: 0.15 }];
+  if (p.e200) out.lines.push(lineOf("e200", "#787b86", 2, mk(e200)));
+  if (p.showVwap) out.lines.push(lineOf("vw", "#e6a100", 2, mk(vw)));
+  if (p.showPD && intraday) {
+    const hi = [], lo = []; for (let i = 0; i < n; i++) { const q = pd(i); if (q) { hi.push({ time: bars[i].time, value: q.h }); lo.push({ time: bars[i].time, value: q.l }); } }
+    out.lines.push({ ...lineOf("pdh", "rgba(242,54,69,0.6)", 1, hi), step: true }, { ...lineOf("pdl", "rgba(8,153,129,0.6)", 1, lo), step: true });
+  }
+  if (p.showSess && intraday) {
+    const bands = []; let cur = null;
+    for (let i = 0; i < n; i++) { const kind = inLonAt(i) ? "L" : inNyAt(i) ? "N" : null; if (cur && cur.kind === kind && i - cur.last <= 1) { cur.t2 = bars[i].time; cur.last = i; } else { if (cur && cur.kind) bands.push(cur); cur = { kind, t1: bars[i].time, t2: bars[i].time, last: i }; } }
+    if (cur && cur.kind) bands.push(cur);
+    out.vbands = bands.map((x) => ({ t1: x.t1, t2: x.t2 + tf, color: x.kind === "L" ? "#2962ff" : "#089981", op: 0.06 }));
+  }
+  // dashboard (same rows as the Pine table)
+  if (p.dash) {
+    const cG = "#26a69a", cR = "#ef5350", cN = "#9598a1", cT = "#d1d4dc", cY = "#f7c948", cO = "#e6a100", i = n - 1, b = bars[i], hb = bias(i);
+    const pct = (a, nn) => (nn > 0 ? Math.round((100 * a) / nn) + "%" : "—"), avg = (r, nn) => (nn > 0 ? (r >= 0 ? "+" : "") + (Math.round((r / nn) * 100) / 100) + "R/trade" : "—");
+    const gr = (nm, nn, r) => `${nm} ${nn} (${nn > 0 ? (r >= 0 ? "+" : "") + r.toFixed(1) + "R" : "—"})`;
+    const lastDay = Math.floor(b.time / DAY), nToday = sigDays.filter((d) => d === lastDay).length, bRec = bSw && i - bSw.bar <= p.win, sRec = sSw && i - sSw.bar <= p.win, lt = open[open.length - 1];
+    const liq = bRec ? `SSL swept ${i - bSw.bar} candles ago → watching for BUY` : sRec ? `BSL swept ${i - sSw.bar} candles ago → watching for SELL` : bPend ? "Swing low taken — needs a close back above" : sPend ? "Swing high taken — needs a close back below" : "Waiting for a liquidity sweep";
+    const inLon = inLonAt(i), inNy = inNyAt(i);
+    out.panel = { title: `K-PRECISION · ${ctx?.pair || ""} · ${Math.round(tf / 60)}${tf >= DAY ? "→D" : ""}`, kv: true, w: 440, rows: [
+      [`HTF ${htfName} trend`, hb > 0 ? "Bullish → BUYS are with-trend" : hb < 0 ? "Bearish → SELLS are with-trend" : "Flat", hb > 0 ? cG : hb < 0 ? cR : cN],
+      [`EMA ${p.fast}/${p.slow}`, eF[i] > eS[i] ? `Bullish (${p.fast} above ${p.slow})` : `Bearish (${p.fast} below ${p.slow})`, eF[i] > eS[i] ? cG : cR],
+      [`VWAP (${vwMode})`, b.close > vw[i] ? "Price above" : "Price below", b.close > vw[i] ? cG : cR],
+      ["Session", !intraday ? "—" : inLon ? "London" : inNy ? "New York" : "Outside main sessions", inLon || inNy ? cO : cN],
+      ["Liquidity", liq, bRec || sRec ? cY : cN],
+      ["Open positions", open.length === 0 ? "Flat" : `${open.length} open · latest ${lastOpenTxt}`, open.length ? cO : cN],
+      ["Latest levels", lt ? `E ${fmt(lt.entry)} · SL ${fmt(lt.stop)} · TP1 ${fmt(lt.tp1)} · TP2 ${fmt(lt.tp2)}${lt.goal === 3 ? " · TP3 " + fmt(lt.tp3) : " (final)"}` : "—", lt ? cT : cN],
+      ["Signals today", String(nToday), cT],
+      ["With-trend", `${st.nW} trades · TP1 ${pct(st.nW1, st.nW)} · TP2 ${pct(st.nW2, st.nW)} · TP3 ${pct(st.nWF, st.nW)} · ${avg(st.netRW, st.nW)}`, st.nW === 0 ? cN : st.netRW >= 0 ? cG : cR],
+      ["Counter-trend", p.counter === 0 && st.nC === 0 ? "Blocked (setting)" : `${st.nC} trades · TP1 ${pct(st.nC1, st.nC)} · TP2 ${pct(st.nC2, st.nC)} · final ${pct(st.nCF, st.nC)} · ${avg(st.netRC, st.nC)}`, st.nC === 0 ? cN : st.netRC >= 0 ? cG : cR],
+      ["By grade", `${gr("A+", st.gAp, st.rAp)} · ${gr("A", st.gA, st.rA)} · ${gr("B", st.gB, st.rB)}`, cT],
+      ["All trades", `${st.nAll} · net ${st.netR >= 0 ? "+" : ""}${(Math.round(st.netR * 100) / 100)}R · ${avg(st.netR, st.nAll)}`, st.nAll === 0 ? cN : st.netR >= 0 ? cG : cR],
+      ["Verdict", st.nAll < 20 ? "Too few trades to judge yet" : st.netR > 0 ? `Profitable on this chart (avg ${avg(st.netR, st.nAll)})` : "Not profitable here — try another timeframe / higher grade", st.nAll < 20 ? cN : st.netR > 0 ? cG : cR],
+      ["Last · skipped", `${lastResult} · ${st.skip} skipped`, cN],
+    ] };
+  }
+  out.note = `K-Precision · trend filter ${htfName}${ext && ext.length >= 5 ? " (real candles)" : " (built from loaded candles)"}`;
   return out;
 }
 

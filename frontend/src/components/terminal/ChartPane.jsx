@@ -26,6 +26,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
   const linesRef = useRef(new Map()); // key -> { line, drag }
   const dragRef = useRef(null);
   const barsRef = useRef([]);
+  const htfRef = useRef({});
   const [slots, setSlots] = useState(loadSlots);
   const [api, setApi] = useState(null); // {chart, series} once created, for the drawing layer
   const latest = useRef({});
@@ -98,6 +99,13 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
         barsRef.current = bars;
         reportAtr();
         lastBarRef.current = bars[bars.length - 1] || null;
+        if (!compact) { // higher-timeframe candles for indicators that need a real HTF trend (1H / 4H / Daily)
+          htfRef.current = {};
+          for (const [tfn, secs] of [["H1", 3600], ["H4", 14400], ["D1", 86400]]) {
+            if (tfn === timeframe) continue;
+            terminalApi.candles(pair, tfn, 400).then((r) => { if (alive) htfRef.current = { ...htfRef.current, [secs]: r.candles.map(toBar).filter((b) => b.time) }; }).catch(() => {});
+          }
+        }
         if (bars.length) chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - (compact ? 60 : 130)), to: bars.length + 6 });
       } catch (e) { latest.current.onError?.(e); }
     })();
@@ -255,7 +263,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
   return (
     <div className="tm-chartwrap">
       <div ref={boxRef} className="tm-chart" data-testid={`chart-${pair}`} title={interactive ? "Drag the dashed SL / TP lines to move them" : undefined} />
-      {tools && api && <IndicatorLayer chart={api.chart} series={api.series} barsRef={barsRef} slots={slots} />}
+      {tools && api && <IndicatorLayer chart={api.chart} series={api.series} barsRef={barsRef} slots={slots} htfRef={htfRef} pair={pair} />}
       {tools && <IndicatorMenu slots={slots} setSlots={setSlots} />}
       {tools && api && <DrawingLayer chart={api.chart} series={api.series} barsRef={barsRef} tfSec={TF_SEC[timeframe] || 900} pair={pair} digits={spec.digits} onUseInOrder={onUseInOrder} />}
     </div>

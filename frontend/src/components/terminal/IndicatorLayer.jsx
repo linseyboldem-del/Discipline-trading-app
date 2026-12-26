@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { LineStyle } from "lightweight-charts";
+import { LineStyle, LineType } from "lightweight-charts";
 import { computeSlot } from "../../lib/indicators";
 
 // Draws the active indicator slots on the chart: line series, price levels, markers, shaded zones,
 // horizontal segments, text labels, projected paths and a small dashboard panel.
-export default function IndicatorLayer({ chart, series, barsRef, slots }) {
+export default function IndicatorLayer({ chart, series, barsRef, slots, htfRef, pair }) {
   const [res, setRes] = useState([]);
   const [dashOpen, setDashOpen] = useState(() => { try { return localStorage.getItem("term_dash_open") !== "0"; } catch { return true; } });
   const flipDash = () => setDashOpen((v) => { try { localStorage.setItem("term_dash_open", v ? "0" : "1"); } catch { /* ignore */ } return !v; });
@@ -16,20 +16,23 @@ export default function IndicatorLayer({ chart, series, barsRef, slots }) {
   const textsRef = useRef([]);
   const pathsRef = useRef([]);
   const dotsRef = useRef([]);
+  const fillsRef = useRef([]);
+  const bandsRef = useRef([]);
 
   useEffect(() => {
     const run = () => {
       const bars = barsRef.current || [];
       const last = bars[bars.length - 1];
-      const sig = JSON.stringify(slots) + "|" + bars.length + "|" + (last ? last.time + ":" + last.close : "");
+      const hs = htfRef?.current || {};
+      const sig = JSON.stringify(slots) + "|" + bars.length + "|" + (last ? last.time + ":" + last.close : "") + "|" + Object.keys(hs).map((k) => k + ":" + hs[k].length).join(",");
       if (sig === sigRef.current) return;
       sigRef.current = sig;
-      setRes(slots.map((s) => computeSlot(s, bars)));
+      setRes(slots.map((s) => computeSlot(s, bars, { htf: hs, pair })));
     };
     run();
     const t = setInterval(run, 1500);
     return () => clearInterval(t);
-  }, [slots, barsRef]);
+  }, [slots, barsRef, htfRef, pair]);
 
   useEffect(() => {
     if (!chart || !series) return;
@@ -37,7 +40,7 @@ export default function IndicatorLayer({ chart, series, barsRef, slots }) {
     res.forEach((r, i) => r.lines.forEach((ln) => {
       const key = `${i}:${ln.key}`; want.add(key);
       let s = lineRefs.current.get(key);
-      const opts = { color: ln.color, lineWidth: ln.width || 1, lineStyle: ln.style === 2 ? LineStyle.Dashed : LineStyle.Solid, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
+      const opts = { color: ln.color, lineWidth: ln.width || 1, lineStyle: ln.style === 2 ? LineStyle.Dashed : LineStyle.Solid, lineType: ln.step ? LineType.WithSteps : LineType.Simple, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
       if (ln.scale) opts.priceScaleId = ln.scale;
       if (!s) {
         s = chart.addLineSeries(opts); lineRefs.current.set(key, s);
@@ -54,6 +57,8 @@ export default function IndicatorLayer({ chart, series, barsRef, slots }) {
     textsRef.current = res.flatMap((r) => r.texts || []);
     pathsRef.current = res.flatMap((r) => r.paths || []);
     dotsRef.current = res.flatMap((r) => r.dots || []);
+    fillsRef.current = res.flatMap((r) => r.fills || []);
+    bandsRef.current = res.flatMap((r) => r.vbands || []);
     // leave room on the right for projected paths
     try { chart.timeScale().applyOptions({ rightOffset: res.some((r) => r.future) ? 55 : 8 }); } catch { /* ignore */ }
   }, [res, chart, series]);
@@ -118,20 +123,39 @@ export default function IndicatorLayer({ chart, series, barsRef, slots }) {
   });
   const dots = dotsRef.current.map((d, i) => { const x = X(null, d.o, "r"), y = Y(d.price); if (x == null || y == null) return null; return <g key={"d" + i}><circle cx={x} cy={y} r="8" fill={d.color} /><text x={x} y={y + 3.5} fontSize="10" textAnchor="middle" fill="#fff" fontWeight="700">{d.text}</text></g>; });
   const texts = textsRef.current.map((tx, i) => {
-    const x = tx.o != null ? X(null, tx.o, "r") : ts.timeToCoordinate(tx.time), y = Y(tx.price); if (x == null || y == null || x < -20 || x > width + 20) return null;
-    const dy = tx.pos === "below" ? 11 : -4, anchor = tx.o != null ? "start" : "middle", tw = tx.text.length * 5.4 + 6;
-    return <g key={"t" + i}>{tx.bg && <rect x={x - tw / 2} y={y + dy - 9} width={tw} height={12} rx="3" fill={tx.bg} />}<text x={x} y={y + dy} fontSize="9" fontWeight={tx.bg ? 700 : 600} textAnchor={anchor} fill={tx.color}>{tx.text}</text></g>;
+    const x = tx.o != null ? X(null, tx.o, "r") : ts.timeToCoordinate(tx.time), y = Y(tx.price); if (x == null || y == null || x < -200 || x > width + 200) return null;
+    const lines = String(tx.text).split("\n"), fs = tx.fs || 9, lh = fs + 2, mx = Math.max(...lines.map((l) => l.length)), tw = mx * fs * 0.6 + 8, th = lines.length * lh + 3;
+    const start = tx.align === "start" || tx.o != null, bx = start ? x : x - tw / 2, by = tx.pos === "below" ? y + 3 : y - 3 - th;
+    return <g key={"t" + i}>{tx.bg && <rect x={bx} y={by} width={tw} height={th} rx="3" fill={tx.bg} fillOpacity={tx.bgOp ?? 1} />}
+      {lines.map((l, k) => <text key={k} x={bx + 4} y={by + (k + 1) * lh - 1} fontSize={fs} fontWeight={tx.bg ? 600 : 600} fill={tx.color}>{l}</text>)}</g>;
+  });
+  const vis2 = ts.getVisibleRange?.();
+  const bandEls = bandsRef.current.map((bd, i) => { const x1 = X(bd.t1, null, "l"), x2 = X(bd.t2, null, "r"); if (x1 == null || x2 == null || x2 < 0 || x1 > width) return null; return <rect key={"b" + i} x={x1} y={0} width={Math.max(x2 - x1, 1)} height="100%" fill={bd.color} fillOpacity={bd.op ?? 0.06} />; });
+  const fillEls = fillsRef.current.map((fl, fi) => {
+    if (!vis2) return null; const polys = []; let run = null;
+    const flush = () => { if (run && run.top.length > 1) polys.push(run); run = null; };
+    for (let k = 0; k < fl.pts.length; k++) {
+      const q = fl.pts[k]; if (q.time < vis2.from - 5 * 86400 || q.time > vis2.to + 5 * 86400) { flush(); continue; }
+      const x = ts.timeToCoordinate(q.time), ya = Y(q.a), yb = Y(q.b); if (x == null || ya == null || yb == null) { flush(); continue; }
+      const up = q.a >= q.b; if (!run || run.up !== up) { flush(); run = { up, top: [], bot: [] }; }
+      run.top.push(x + "," + ya); run.bot.push(x + "," + yb);
+    }
+    flush();
+    return <g key={"f" + fi}>{polys.map((r, k) => <polygon key={k} points={r.top.join(" ") + " " + r.bot.slice().reverse().join(" ")} fill={r.up ? fl.up : fl.dn} fillOpacity={fl.op ?? 0.15} />)}</g>;
   });
   const panels = res.map((r) => r.panel).filter(Boolean);
   return (
     <>
-      <svg style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 3 }}>{rects}{lines}{paths}{texts}{dots}</svg>
-      {panels.map((pn, i) => (
-        <div key={i} className="tm-dash" style={{ top: 44 + i * 4 }}>
-          <div className="tm-dash-h" onClick={flipDash} title="Click to show / hide the dashboard">{pn.title} {dashOpen ? "▾" : "▸"}</div>
-          {dashOpen && pn.rows.map((r, k) => <div key={k} className="tm-dash-r"><span>{r[0]}</span><b style={{ color: r[2] }}>{r[1]}</b></div>)}
-        </div>
-      ))}
+      <svg style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 3 }}>{bandEls}{fillEls}{rects}{lines}{paths}{texts}{dots}</svg>
+      {panels.map((pn, i) => {
+        const off = panels.slice(0, i).reduce((acc, q) => acc + (q.w || 214) + 8, 0);
+        return (
+          <div key={i} className={"tm-dash" + (pn.kv ? " kv" : "")} style={{ top: 44, right: 78 + off, width: pn.w || 214 }}>
+            <div className="tm-dash-h" onClick={flipDash} title="Click to show / hide the dashboard">{pn.title} {dashOpen ? "▾" : "▸"}</div>
+            {dashOpen && pn.rows.map((r, k) => <div key={k} className="tm-dash-r"><span>{r[0]}</span><b style={{ color: r[2] }}>{r[1]}</b></div>)}
+          </div>
+        );
+      })}
     </>
   );
 }
