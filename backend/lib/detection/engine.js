@@ -177,7 +177,7 @@ function serverOffsetMs(ms) {
 }
 // Market closed (weekend/holiday) or the bridge stopped: the newest closed candle is much older than it should be.
 function staleReason(c, tfSec, now) {
-  if (process.env.SIGNAL_STALE_CHECK === "0") return null;
+  if (process.env.SIGNAL_STALE_CHECK === "0" || now === "skip") return null;
   const last = c[c.length - 1], open = tms(last.time), realClose = open + tfSec * 1000 - serverOffsetMs(open);
   const ageMin = (now - realClose) / 60000, limit = (tfSec / 60) * 3 + 60;
   return ageMin > limit ? `Market looks closed or data is not live (newest candle is ${ageMin >= 120 ? Math.round(ageMin / 60) + " h" : Math.round(ageMin) + " min"} old)` : null;
@@ -189,7 +189,7 @@ function analyze(pair, tf, opts = {}) {
   if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
   if (!d1 && !h4) return { pair, skipped: true, reason: "Need D1 or H4 candles for the trend bias" };
-  { const why = staleReason(c, TF_SEC[entryKey], opts.now ?? Date.now()); if (why) return { pair, skipped: true, stale: true, reason: why }; }
+  { const why = staleReason(c, TF_SEC[entryKey], opts.skipStale ? "skip" : (opts.now ?? Date.now())); if (why) return { pair, skipped: true, stale: true, reason: why }; }
   const atr = atrSeries(c), n = c.length; if (atr[n - 1] == null) return { pair, skipped: true, reason: "Not enough candles for ATR" };
   const bD = d1 ? biasOf(d1, 2) : { dir: 0, structure: "n/a", note: "no D1 data" }, b4 = h4 ? biasOf(h4, 3) : { dir: 0, structure: "n/a", note: "no H4 data" };
   const pools = buildPools(c, atr[n - 1], d1), ctx = { c, atr, n, o, pools, h4, d1 };

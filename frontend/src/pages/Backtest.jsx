@@ -1,0 +1,104 @@
+import { useEffect, useState } from "react";
+import { api } from "../lib/api";
+import PairPicker from "../components/PairPicker";
+import { FlaskConical, Play } from "lucide-react";
+
+const f = (v, d = 2) => (v == null ? "—" : Number(v).toFixed(d));
+const tone = (v) => (v > 0 ? "text-good" : v < 0 ? "text-bad" : "text-body");
+
+function Curve({ pts }) {
+  if (!pts?.length) return <p className="text-sm text-muted">No closed trades to draw.</p>;
+  const W = 640, H = 150, xs = pts.map((_, i) => i), ys = pts.map((p) => p.r), min = Math.min(0, ...ys), max = Math.max(0.1, ...ys);
+  const X = (i) => (i / Math.max(1, xs.length - 1)) * (W - 8) + 4, Y = (v) => H - 8 - ((v - min) / (max - min || 1)) * (H - 16);
+  const d = pts.map((p, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(p.r).toFixed(1)}`).join(" ");
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-40">
+      <line x1="0" x2={W} y1={Y(0)} y2={Y(0)} stroke="currentColor" opacity="0.2" strokeDasharray="4 4" />
+      <path d={d} fill="none" stroke="#f5b842" strokeWidth="2" />
+      <text x="6" y="14" fontSize="11" fill="currentColor" opacity="0.6">{f(ys[ys.length - 1])}R total</text>
+    </svg>
+  );
+}
+const Stat = ({ k, v, c = "" }) => <div className="card !p-4"><p className="text-xs text-muted uppercase">{k}</p><p className={`text-xl font-semibold ${c}`}>{v}</p></div>;
+
+export default function Backtest() {
+  const [pairs, setPairs] = useState([]);
+  const [pair, setPair] = useState("");
+  const [minGrade, setMinGrade] = useState("C");
+  const [step, setStep] = useState(4);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [r, setR] = useState(null);
+  useEffect(() => { api.aiStatus().then((s) => { setPairs(s.pairs || []); setPair((p) => p || s.pairs?.[0] || ""); }).catch(() => {}); }, []);
+
+  async function run() {
+    if (!pair) return;
+    setBusy(true); setErr(""); setR(null);
+    try { setR(await api.backtest(pair, step, minGrade)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  }
+  const o = r?.overall;
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-semibold flex items-center gap-2"><FlaskConical className="text-gold" size={22} /> Backtest</h2>
+        <p className="text-sm text-muted">Replays the signal engine over the history your bridge stored, candle by candle, exactly as the live scanner would have run it, then scores every plan (fills, stops, TP1–TP3) in R. Use it to find which pairs and grades actually pay before you trust them with money.</p>
+      </div>
+
+      <div className="card flex flex-wrap items-end gap-3">
+        <div><p className="text-xs text-muted mb-1">Pair</p>
+          <select className="input" value={pair} onChange={(e) => setPair(e.target.value)}>
+            {[...new Set([...pairs, pair].filter(Boolean))].map((p) => <option key={p} value={p}>{p}</option>)}
+          </select></div>
+        <div className="min-w-[240px] max-w-xs flex-1"><p className="text-xs text-muted mb-1">Or another symbol</p>
+          <PairPicker buttonLabel="Use" placeholder="Search..." onPick={(s) => { setPairs((p) => (p.includes(s) ? p : [...p, s])); setPair(s); }} /></div>
+        <div><p className="text-xs text-muted mb-1">Minimum grade</p>
+          <select className="input" value={minGrade} onChange={(e) => setMinGrade(e.target.value)}><option value="C">C and up (all)</option><option value="B">B and up</option><option value="A">A only</option></select></div>
+        <div><p className="text-xs text-muted mb-1">Precision</p>
+          <select className="input" value={step} onChange={(e) => setStep(Number(e.target.value))}><option value={1}>Every candle (slow)</option><option value={4}>Every hour (default)</option><option value={8}>Every 2 hours (fast)</option></select></div>
+        <button onClick={run} disabled={busy || !pair} className="btn-primary flex items-center gap-2"><Play size={15} /> {busy ? "Replaying history…" : "Run backtest"}</button>
+      </div>
+
+      {err && <p className="text-bad text-sm">{err}</p>}
+      {r && (
+        <>
+          <p className="text-xs text-muted">{r.pair}: {r.candles} M15 candles from {new Date(r.from).toLocaleDateString()} to {new Date(r.to).toLocaleDateString()} · {r.overall.signals} setups found · computed in {(r.ms / 1000).toFixed(1)}s</p>
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+            <Stat k="Trades filled" v={o.filled} />
+            <Stat k="Win rate" v={o.winRate == null ? "—" : `${o.winRate}%`} />
+            <Stat k="Avg R / trade" v={f(o.avgR, 2)} c={tone(o.avgR)} />
+            <Stat k="Total R" v={f(o.totalR)} c={tone(o.totalR)} />
+            <Stat k="Profit factor" v={o.profitFactor == null ? "∞" : o.profitFactor} />
+            <Stat k="Max drawdown" v={`${f(o.maxDrawdownR)}R`} c="text-warn" />
+          </div>
+          {o.filled < 30 && <p className="text-sm text-warn">Only {o.filled} trades: too few to trust. Treat these numbers as a hint, not proof. More history or more pairs would help.</p>}
+          <div className="card"><p className="text-xs text-muted uppercase mb-1">Equity curve (cumulative R)</p><Curve pts={o.curve} /></div>
+
+          <div className="grid md:grid-cols-3 gap-4">
+            {[["By grade", r.byGrade], ["By session", r.bySession], ["Long vs short", r.byDirection]].map(([title, m]) => (
+              <div key={title} className="card text-sm">
+                <p className="text-xs text-muted uppercase mb-2">{title}</p>
+                {Object.entries(m).length === 0 && <p className="text-muted">—</p>}
+                {Object.entries(m).map(([k, v]) => (
+                  <div key={k} className="flex justify-between py-1 border-b border-line/50 last:border-0">
+                    <span className="capitalize">{k.replace("_", " ")} <span className="text-muted">({v.filled})</span></span>
+                    <span className={tone(v.avgR)}>{v.winRate == null ? "—" : `${v.winRate}%`} · {f(v.avgR, 2)}R</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+
+          <div className="card">
+            <p className="text-xs text-muted uppercase mb-2">Latest setups</p>
+            <div className="overflow-x-auto"><table className="w-full text-sm">
+              <thead><tr className="text-left text-muted text-xs"><th className="py-1 pr-3">When</th><th className="pr-3">Side</th><th className="pr-3">Grade</th><th className="pr-3">Entry</th><th className="pr-3">Outcome</th><th>R</th></tr></thead>
+              <tbody>{r.trades.slice(0, 30).map((t, i) => (
+                <tr key={i} className="border-t border-line/50"><td className="py-1 pr-3 whitespace-nowrap">{new Date(t.time).toLocaleString()}</td><td className="pr-3 capitalize">{t.direction}</td><td className="pr-3">{t.grade}</td><td className="pr-3">{Number(Number(t.entry).toPrecision(7))}</td><td className="pr-3">{t.state.replace(/_/g, " ")}</td><td className={tone(t.filled ? t.resultR : 0)}>{t.filled ? f(t.resultR) : "—"}</td></tr>
+              ))}</tbody></table></div>
+          </div>
+          <p className="text-xs text-muted">{r.caveat}</p>
+        </>
+      )}
+    </div>
+  );
+}

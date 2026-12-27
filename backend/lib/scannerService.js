@@ -115,7 +115,10 @@ async function runScanForUser(userId) {
       await supabaseAdmin.from("signals").update({ notified: true }).eq("id", inserted.id);
     }
   }
+  lastScans.set(userId, { at: Date.now(), results: results.map((r) => ({ pair: r.pair, skipped: !!r.skipped, stale: !!r.stale, reason: r.reason || null, grade: r.grade || null, direction: r.direction || null, state: r.state || null })) });
   return results;
 }
+const lastScans = new Map();
+const getLastScan = (userId) => lastScans.get(userId) || null;
 
-module.exports = { runScanForUser, loadCandles };
+module.exports = { runScanForUser, loadCandles, getLastScan };

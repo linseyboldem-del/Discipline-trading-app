@@ -5,6 +5,8 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import Signals from "./pages/Signals";
 import AiAnalyst from "./pages/AiAnalyst";
+import Backtest from "./pages/Backtest";
+import Health from "./pages/Health";
 import Checklist from "./pages/Checklist";
 import Journal from "./pages/Journal";
 import Coach from "./pages/Coach";
@@ -33,11 +35,13 @@ export default function App() {
   return (
     <div className="flex">
       <Nav />
-      <main className="flex-1 min-w-0 p-8 max-w-7xl">
+      <main className="flex-1 min-w-0 px-4 pb-8 pt-16 md:p-8 max-w-7xl">
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/signals" element={<Signals />} />
           <Route path="/ai" element={<AiAnalyst />} />
+          <Route path="/backtest" element={<Backtest />} />
+          <Route path="/health" element={<Health />} />
           <Route path="/checklist" element={<Checklist />} />
           <Route path="/journal" element={<Journal />} />
           <Route path="/coach" element={<Coach />} />

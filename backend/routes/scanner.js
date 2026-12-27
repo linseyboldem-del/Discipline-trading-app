@@ -1,6 +1,7 @@
 const express = require("express");
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 const { runScanForUser } = require("../lib/scannerService");
+const { runBacktest } = require("../lib/backtest");
 
 const router = express.Router();
 
@@ -53,6 +54,17 @@ router.get("/stats", async (req, res) => {
   by.bySession = fin(bySession); by.byPair = fin(byPair);
   for (const b of Object.values(by).filter((x) => x && x.signals != null)) { b.totalR = Number(b.totalR.toFixed(2)); b.avgR = b.closed ? Number((b.totalR / b.closed).toFixed(2)) : null; b.winRate = b.wins + b.losses ? Number(((b.wins / (b.wins + b.losses)) * 100).toFixed(0)) : null; }
   res.json(by);
+});
+
+// POST /api/scanner/backtest { pair, step?, minGrade? } — replay the engine over stored history
+router.post("/backtest", async (req, res) => {
+  try {
+    const pair = String(req.body?.pair || "").trim();
+    if (!/^[A-Za-z0-9._#&-]{2,24}$/.test(pair)) throw new Error("Pick a valid symbol.");
+    const step = Math.min(Math.max(parseInt(req.body?.step, 10) || 4, 1), 16);
+    const minGrade = ["A", "B", "C"].includes(req.body?.minGrade) ? req.body.minGrade : "C";
+    res.json(await runBacktest(pair, { step, minGrade }));
+  } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
 // PATCH /api/scanner/signals/:id  — mark a signal acted_on / skipped

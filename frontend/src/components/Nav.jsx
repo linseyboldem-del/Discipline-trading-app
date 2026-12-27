@@ -1,5 +1,6 @@
-import { NavLink } from "react-router-dom";
-import { LayoutDashboard, NotebookPen, ShieldCheck, Brain, Settings, LogOut, CandlestickChart, Radar, Sun, Moon, Sunrise, Newspaper, Lock, BookOpen, HeartPulse, Sparkles, GraduationCap, Plug, Bot } from "lucide-react";
+import { useEffect, useState } from "react";
+import { NavLink, useLocation } from "react-router-dom";
+import { LayoutDashboard, NotebookPen, ShieldCheck, Brain, Settings, LogOut, CandlestickChart, Radar, Sun, Moon, Sunrise, Newspaper, Lock, BookOpen, HeartPulse, Sparkles, GraduationCap, Plug, Bot, Menu, X, FlaskConical, Activity } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { useTheme } from "../lib/ThemeContext";
 import Logo from "./Logo";
@@ -15,6 +16,7 @@ const groups = [
     { to: "/terminal", label: "Terminal", icon: CandlestickChart, c: C.teal, hot: true },
     { to: "/signals", label: "Signals", icon: Radar, c: C.sky },
     { to: "/ai", label: "AI Analyst", icon: Bot, c: C.violet },
+    { to: "/backtest", label: "Backtest", icon: FlaskConical, c: C.teal },
     { to: "/checklist", label: "Pre-Trade Check", icon: ShieldCheck, c: C.emerald },
     { to: "/news", label: "News", icon: Newspaper, c: C.orange },
   ] },
@@ -25,6 +27,7 @@ const groups = [
     { to: "/reports", label: "Reports", icon: Sparkles, c: C.amber },
   ] },
   { title: "System", links: [
+    { to: "/health", label: "System Health", icon: Activity, c: C.emerald },
     { to: "/broker", label: "Broker", icon: Plug, c: C.teal },
     { to: "/guardrails", label: "Guardrails", icon: Lock, c: C.rose },
     { to: "/settings", label: "Rules & Settings", icon: Settings, c: C.slate },
@@ -36,10 +39,10 @@ const groups = [
   ] },
 ];
 
-export default function Nav() {
+function NavBody() {
   const { theme, toggleTheme } = useTheme();
   return (
-    <nav className="w-60 shrink-0 border-r border-line h-screen sticky top-0 flex flex-col p-4 bg-panel/60 backdrop-blur">
+    <>
       <div className="mb-6 px-1 flex items-start justify-between">
         <Logo />
         <button onClick={toggleTheme} title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
@@ -68,6 +71,28 @@ export default function Nav() {
       <button onClick={() => supabase.auth.signOut()} className="nav-link mt-3 border border-line">
         <span className="nav-icon bg-slate-400/10 text-muted"><LogOut size={15} /></span>Sign out
       </button>
-    </nav>
+    </>
+  );
+}
+
+export default function Nav() {
+  const [open, setOpen] = useState(false);
+  const loc = useLocation();
+  useEffect(() => setOpen(false), [loc.pathname]);
+  return (
+    <>
+      <header className="md:hidden fixed top-0 inset-x-0 z-40 h-12 flex items-center justify-between px-3 border-b border-line bg-panel/95 backdrop-blur">
+        <button onClick={() => setOpen(true)} aria-label="Open menu" className="p-2 rounded-lg border border-line text-muted"><Menu size={18} /></button>
+        <Logo />
+        <span className="w-9" />
+      </header>
+      <nav className="hidden md:flex w-60 shrink-0 border-r border-line h-screen sticky top-0 flex-col p-4 bg-panel/60 backdrop-blur"><NavBody /></nav>
+      {open && (
+        <div className="md:hidden fixed inset-0 z-50 flex">
+          <nav className="w-64 max-w-[80vw] h-full flex flex-col p-4 bg-panel border-r border-line"><NavBody /></nav>
+          <button aria-label="Close menu" className="flex-1 bg-black/60" onClick={() => setOpen(false)}><X size={0} /></button>
+        </div>
+      )}
+    </>
   );
 }

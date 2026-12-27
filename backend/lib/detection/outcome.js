@@ -3,11 +3,11 @@
 // Same conservative rules as the Pine scripts: if a candle touches both the stop and a target, the stop counts first.
 const tms = (t) => (typeof t === "number" ? (t < 1e12 ? t * 1000 : t) : Date.parse(t));
 
-function evaluatePlan({ direction, plan, mssTime, candles, maxFillBars = 32, maxHoldBars = 80 }) {
+function evaluatePlan({ direction, plan, mssTime, candles, maxFillBars = 32, maxHoldBars = 80, prefilled = false }) {
   const dir = direction === "long" || direction === "bullish" ? 1 : -1, E = plan.entryPrice, SL0 = plan.stopLoss, risk = Math.abs(E - SL0);
   const tp = [plan.tp1?.price, plan.tp2?.price, plan.tp3?.price], goal = plan.tp3 ? 3 : 2;
   const after = candles.filter((c) => tms(c.time) > mssTime);
-  let state = "pending", fillAt = null, stop = SL0, stage = 0, closedAt = null, i0 = -1, bars = 0;
+  let state = prefilled ? "filled" : "pending", fillAt = prefilled ? mssTime : null, stop = SL0, stage = 0, closedAt = null, i0 = -1, bars = 0;
   const hitUp = (c, px) => (dir === 1 ? c.high >= px : c.low <= px), hitSL = (c) => (dir === 1 ? c.low <= stop : c.high >= stop);
   const part = 1 / goal, rOf = (px) => ((px - E) * dir) / risk;
   for (let k = 0; k < after.length; k++) {
