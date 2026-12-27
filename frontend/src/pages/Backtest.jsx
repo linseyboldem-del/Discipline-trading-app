@@ -26,6 +26,7 @@ export default function Backtest() {
   const [pair, setPair] = useState("");
   const [minGrade, setMinGrade] = useState("C");
   const [step, setStep] = useState(4);
+  const [costAtr, setCostAtr] = useState(0.06);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [r, setR] = useState(null);
@@ -34,7 +35,7 @@ export default function Backtest() {
   async function run() {
     if (!pair) return;
     setBusy(true); setErr(""); setR(null);
-    try { setR(await api.backtest(pair, step, minGrade)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try { setR(await api.backtest(pair, step, minGrade, costAtr)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   }
   const o = r?.overall;
   return (
@@ -55,6 +56,8 @@ export default function Backtest() {
           <select className="input" value={minGrade} onChange={(e) => setMinGrade(e.target.value)}><option value="C">C and up (all)</option><option value="B">B and up</option><option value="A">A only</option></select></div>
         <div><p className="text-xs text-muted mb-1">Precision</p>
           <select className="input" value={step} onChange={(e) => setStep(Number(e.target.value))}><option value={1}>Every candle (slow)</option><option value={4}>Every hour (default)</option><option value={8}>Every 2 hours (fast)</option></select></div>
+        <div><p className="text-xs text-muted mb-1">Trading costs</p>
+          <select className="input" value={costAtr} onChange={(e) => setCostAtr(Number(e.target.value))}><option value={0.03}>Tight (0.03 ATR)</option><option value={0.06}>Typical (0.06 ATR)</option><option value={0.12}>Wide (0.12 ATR)</option><option value={0}>None (unrealistic)</option></select></div>
         <button onClick={run} disabled={busy || !pair} className="btn-primary flex items-center gap-2"><Play size={15} /> {busy ? "Replaying history…" : "Run backtest"}</button>
       </div>
 
@@ -62,6 +65,12 @@ export default function Backtest() {
       {r && (
         <>
           <p className="text-xs text-muted">{r.pair}: {r.candles} M15 candles from {new Date(r.from).toLocaleDateString()} to {new Date(r.to).toLocaleDateString()} · {r.overall.signals} setups found · computed in {(r.ms / 1000).toFixed(1)}s</p>
+          {r.verdict && (
+            <div className={`card text-sm border-l-4 ${r.verdict.level === "promising" ? "border-good" : r.verdict.level === "negative" ? "border-bad" : "border-warn"}`}>
+              <p className="font-semibold mb-1">{r.verdict.level === "promising" ? "Verdict: promising" : r.verdict.level === "negative" ? "Verdict: losing after costs" : r.verdict.level === "too_few" ? "Verdict: not enough trades" : "Verdict: no proven edge yet"}</p>
+              <p className="text-muted">{r.verdict.text}</p>
+            </div>
+          )}
           <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
             <Stat k="Trades filled" v={o.filled} />
             <Stat k="Win rate" v={o.winRate == null ? "—" : `${o.winRate}%`} />
@@ -69,6 +78,20 @@ export default function Backtest() {
             <Stat k="Total R" v={f(o.totalR)} c={tone(o.totalR)} />
             <Stat k="Profit factor" v={o.profitFactor == null ? "∞" : o.profitFactor} />
             <Stat k="Max drawdown" v={`${f(o.maxDrawdownR)}R`} c="text-warn" />
+          </div>
+          <div className="grid md:grid-cols-3 gap-3 text-sm">
+            <div className="card"><p className="text-xs text-muted uppercase">Likely range (95%)</p>
+              <p>Win rate: <b>{o.winRateCI ? `${o.winRateCI[0]}% to ${o.winRateCI[1]}%` : "—"}</b></p>
+              <p>Avg R per trade: <b className={o.avgRCI && o.avgRCI[0] > 0 ? "text-good" : o.avgRCI && o.avgRCI[1] < 0 ? "text-bad" : ""}>{o.avgRCI ? `${o.avgRCI[0]} to ${o.avgRCI[1]}` : "—"}</b></p>
+              <p className="text-xs text-muted mt-1">If the R range includes 0, luck alone could explain the result.</p></div>
+            <div className="card"><p className="text-xs text-muted uppercase">Before vs after costs</p>
+              <p>Avg R: <b>{f(r.gross?.avgR, 2)}</b> before, <b className={tone(o.avgR)}>{f(o.avgR, 2)}</b> after</p>
+              <p>Total R: <b>{f(r.gross?.totalR)}</b> before, <b className={tone(o.totalR)}>{f(o.totalR)}</b> after</p>
+              <p className="text-xs text-muted mt-1">Cost assumed: {r.costAtr} x ATR per trade.</p></div>
+            <div className="card"><p className="text-xs text-muted uppercase">Versus random entries</p>
+              {r.baseline?.pValue != null ? (<><p>Random entries, same stops and targets: <b>{f(r.baseline.poolAvgR, 2)}R</b> avg</p>
+                <p>Chance of beating us by luck: <b className={r.baseline.pValue < 0.05 ? "text-good" : "text-warn"}>{(r.baseline.pValue * 100).toFixed(1)}%</b></p>
+                <p className="text-xs text-muted mt-1">Under 5% is encouraging.</p></>) : <p className="text-muted">{r.baseline?.note || "—"}</p>}</div>
           </div>
           {o.filled < 30 && <p className="text-sm text-warn">Only {o.filled} trades: too few to trust. Treat these numbers as a hint, not proof. More history or more pairs would help.</p>}
           <div className="card"><p className="text-xs text-muted uppercase mb-1">Equity curve (cumulative R)</p><Curve pts={o.curve} /></div>

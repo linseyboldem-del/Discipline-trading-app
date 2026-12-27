@@ -16,6 +16,10 @@ async function loadAll(pair, timeframe, want) {
   return rows.reverse().map((c) => ({ time: c.candle_time, open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) }));
 }
 
+// 95% confidence ranges so a lucky streak is never mistaken for an edge
+function wilson(w, n) { if (!n) return null; const z = 1.96, p = w / n, d = 1 + z * z / n, c = p + z * z / (2 * n), m = z * Math.sqrt((p * (1 - p) + z * z / (4 * n)) / n); return [Number((((c - m) / d) * 100).toFixed(0)), Number((((c + m) / d) * 100).toFixed(0))]; }
+function meanCI(xs) { const n = xs.length; if (n < 3) return null; const m = xs.reduce((a, b) => a + b, 0) / n, sd = Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1)), h = 1.96 * sd / Math.sqrt(n); return [Number((m - h).toFixed(2)), Number((m + h).toFixed(2))]; }
+
 function summarize(trades) {
   const done = trades.filter((t) => t.filled);
   const sum = (a) => a.reduce((s, t) => s + t.resultR, 0);
@@ -28,13 +32,14 @@ function summarize(trades) {
     signals: trades.length, filled: done.length, notFilled: trades.length - done.length, wins: wins.length, losses: losses.length, breakeven: done.length - wins.length - losses.length,
     winRate: wins.length + losses.length ? Number(((wins.length / (wins.length + losses.length)) * 100).toFixed(1)) : null,
     totalR: Number(sum(done).toFixed(2)), avgR: done.length ? Number((sum(done) / done.length).toFixed(3)) : null,
+    winRateCI: wilson(wins.length, wins.length + losses.length), avgRCI: meanCI(done.map((t) => t.resultR)),
     profitFactor: gl > 0 ? Number((gw / gl).toFixed(2)) : gw > 0 ? null : 0, maxDrawdownR: Number(dd.toFixed(2)), worstLosingStreak: worst, curve,
   };
 }
 const group = (trades, key) => { const m = {}; for (const t of trades) (m[key(t)] ||= []).push(t); return Object.fromEntries(Object.entries(m).map(([k, v]) => { const s = summarize(v); delete s.curve; return [k, s]; })); };
 
-async function runBacktest(pair, { step = 4, maxCandles = 3000, minGrade = "C" } = {}) {
-  const m15 = await loadAll(pair, "M15", maxCandles), h4 = await loadAll(pair, "H4", 1500), d1 = await loadAll(pair, "D1", 800);
+async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C", costAtr = 0.06 } = {}) {
+  const m15 = await loadAll(pair, "M15", maxCandles), h4 = await loadAll(pair, "H4", 3000), d1 = await loadAll(pair, "D1", 1500);
   if (m15.length < 600) throw new Error(`Only ${m15.length} M15 candles stored for ${pair}. Open it in the Terminal or add it to the scanner and let the bridge backfill, then try again.`);
   if (d1.length < 15 && h4.length < 40) throw new Error(`Not enough D1/H4 history for ${pair}.`);
   const rank = { A: 3, B: 2, C: 1 }, tfSec = TF_SEC.M15, seen = new Map();
@@ -57,15 +62,47 @@ async function runBacktest(pair, { step = 4, maxCandles = 3000, minGrade = "C" }
     const ev = evaluatePlan({ direction: res.direction, plan: res.plan, mssTime: detectedAt, candles: m15.slice(idx + 1), prefilled: res.state === "active" });
     const filled = !["pending", "expired", "invalidated"].includes(ev.state);
     const closed = !["pending", "filled"].includes(ev.state);
-    trades.push({ time: detectedAt, direction: res.direction === "bullish" ? "long" : "short", grade: res.grade, session: res.session, state: ev.state, filled, closed, resultR: closed && filled ? ev.resultR : filled ? 0 : 0, closedAt: ev.closedAt || detectedAt, entry: res.entry, stop: res.stopLoss, tp2: res.takeProfit, rr: res.plannedRR, score: res.reasoning?.score });
+    trades.push({ time: detectedAt, direction: res.direction === "bullish" ? "long" : "short", grade: res.grade, session: res.session, state: ev.state, filled, closed, resultR: closed && filled ? ev.resultR : filled ? 0 : 0, closedAt: ev.closedAt || detectedAt, entry: res.entry, stop: res.stopLoss, tp2: res.takeProfit, rr: res.plannedRR, score: res.reasoning?.score, atr: res.atr, idx, plan: res.plan });
   }
+  // Costs: spread + slippage, as a fraction of ATR, charged once per filled trade and converted to R
+  for (const t of trades) { const risk = Math.abs(t.entry - t.stop); t.grossR = t.resultR; t.costR = t.filled && risk > 0 && t.atr ? Number(((costAtr * t.atr) / risk).toFixed(3)) : 0; if (t.filled && t.closed) t.resultR = Number((t.grossR - t.costR).toFixed(3)); }
   const closedTrades = trades.filter((t) => !t.filled || t.closed); // still-running trades are left out of the stats
-  const stats = summarize(closedTrades.filter((t) => t.closed || !t.filled));
+  const net = closedTrades.filter((t) => t.closed || !t.filled);
+  const stats = summarize(net);
+  const gross = summarize(net.map((t) => ({ ...t, resultR: t.grossR })));
+  const baseline = randomBaseline(m15, net.filter((t) => t.filled && t.closed), stats.avgR);
+  const n = stats.filled, ci = stats.avgRCI;
+  const verdict = n < 30 ? { level: "too_few", text: `Only ${n} closed trades. Far too few to say anything. Add history or more pairs.` }
+    : ci && ci[0] > 0 && baseline.pValue != null && baseline.pValue < 0.05 ? { level: "promising", text: "Positive after costs, and better than random entries with the same stops and targets. Promising, but confirm on demo before trusting it." }
+    : ci && ci[1] < 0 ? { level: "negative", text: "Negative after costs. On this pair the current rules lose money. Do not trade it until it improves." }
+    : { level: "unproven", text: "No proven edge yet: the result is within the range that luck alone can produce." };
   return {
-    pair, candles: m15.length, from: m15[0].time, to: m15[m15.length - 1].time, step, ms: Date.now() - t0,
-    overall: stats, byGrade: group(closedTrades, (t) => t.grade), bySession: group(closedTrades, (t) => t.session), byDirection: group(closedTrades, (t) => t.direction),
-    trades: trades.slice().sort((a, b) => b.time - a.time).slice(0, 80),
-    caveat: "Past results do not guarantee future results. Entries assume a limit order fills when price touches it; spreads, slippage and commissions are not included.",
+    pair, candles: m15.length, from: m15[0].time, to: m15[m15.length - 1].time, step, ms: Date.now() - t0, costAtr,
+    overall: stats, gross: { totalR: gross.totalR, avgR: gross.avgR, winRate: gross.winRate, profitFactor: gross.profitFactor }, baseline, verdict,
+    byGrade: group(closedTrades, (t) => t.grade), bySession: group(closedTrades, (t) => t.session), byDirection: group(closedTrades, (t) => t.direction),
+    trades: trades.slice().sort((a, b) => b.time - a.time).slice(0, 80).map(({ plan, idx, atr, ...t }) => t),
+    caveat: `Past results do not guarantee future results. Results are after an assumed trading cost of ${costAtr} x ATR per trade (spread plus slippage). Entries assume a limit order fills when price touches it.`,
   };
+}
+
+// Same stops and targets, but entered at random moments in random directions. If the engine cannot beat this, it has no edge.
+function randomBaseline(m15, real, realAvg, pool = 1500) {
+  if (real.length < 5) return { poolAvgR: null, pValue: null, note: "Needs at least 5 closed trades." };
+  const shapes = real.map((t) => { const E = t.entry, risk = Math.abs(E - t.stop), pl = t.plan, dir = t.direction === "long" ? 1 : -1, m = (x) => (x ? Math.abs(x.price - E) / risk : null); return { pct: risk / E, r1: m(pl.tp1) || 1, r2: m(pl.tp2) || 2, r3: m(pl.tp3), dir }; });
+  const avgCost = real.reduce((a, t) => a + t.costR, 0) / real.length;
+  let seed = 12345; const rnd = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296);
+  const out = [];
+  for (let k = 0; k < pool; k++) {
+    const sh = shapes[Math.floor(rnd() * shapes.length)], i = 500 + Math.floor(rnd() * Math.max(1, m15.length - 700)), dir = rnd() < 0.5 ? 1 : -1;
+    const E = m15[i].close, risk = E * sh.pct, px = (x) => E + dir * risk * x;
+    const plan = { entryPrice: E, stopLoss: px(-1), tp1: { price: px(sh.r1) }, tp2: { price: px(sh.r2) }, ...(sh.r3 ? { tp3: { price: px(sh.r3) } } : {}) };
+    const ev = evaluatePlan({ direction: dir === 1 ? "long" : "short", plan, mssTime: tms(m15[i].time), candles: m15.slice(i + 1, i + 400), prefilled: true });
+    if (!["pending", "filled"].includes(ev.state)) out.push(ev.resultR - avgCost);
+  }
+  if (out.length < 50) return { poolAvgR: null, pValue: null, note: "Not enough random samples." };
+  const poolAvg = out.reduce((a, b) => a + b, 0) / out.length, n = real.length;
+  let ge = 0; const SIMS = 2000;
+  for (let q = 0; q < SIMS; q++) { let sum = 0; for (let j = 0; j < n; j++) sum += out[Math.floor(rnd() * out.length)]; if (sum / n >= realAvg) ge++; }
+  return { poolAvgR: Number(poolAvg.toFixed(3)), randomTrades: out.length, pValue: Number(((ge + 1) / (SIMS + 1)).toFixed(3)), note: "pValue = chance that random entries with the same stops and targets would do at least as well by luck. Below 0.05 is encouraging." };
 }
 module.exports = { runBacktest };

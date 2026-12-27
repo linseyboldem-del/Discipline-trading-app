@@ -33,7 +33,7 @@ export const api = {
   aiAnalyses: (pair) => authedFetch(`/api/ai/analyses${pair ? `?pair=${encodeURIComponent(pair)}` : ""}`),
   aiAnalyze: (pair) => authedFetch("/api/ai/analyze", { method: "POST", body: JSON.stringify({ pair }) }),
   aiLatest: () => authedFetch("/api/ai/latest"),
-  backtest: (pair, step, minGrade) => authedFetch("/api/scanner/backtest", { method: "POST", body: JSON.stringify({ pair, step, minGrade }) }),
+  backtest: (pair, step, minGrade, costAtr) => authedFetch("/api/scanner/backtest", { method: "POST", body: JSON.stringify({ pair, step, minGrade, costAtr }) }),
   health: () => authedFetch("/api/system/health"),
   telegramTest: () => authedFetch("/api/system/telegram-test", { method: "POST" }),
   signalStats: () => authedFetch("/api/scanner/stats"),

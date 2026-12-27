@@ -106,6 +106,7 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
         pair, direction: side, orderType: otype, price: otype === "market" ? undefined : Number(price),
         stopLoss: Number(slP.toFixed(spec.digits)), takeProfit: Number(tpP.toFixed(spec.digits)),
         lots: calc.lots, checklistOk: criteriaDone, requireChecklist,
+        signalId: prefill && prefill.pair === pair && prefill.signalId ? prefill.signalId : undefined,
       });
       notify(`${long ? "Buy" : "Sell"} ${calc.lots} ${pair} placed`, "good");
       setSl(""); setTp(""); setLotsInput("");

@@ -68,14 +68,29 @@ async function getAccount(db, userId, now = new Date()) {
 // ---- journal sync (best effort: never blocks a trade) ----------------------
 async function journalOpen(db, pos, now) {
   try {
+    // when the order came from a scanner signal, carry the signal into the journal and score plan adherence automatically
+    let sig = null;
+    if (pos.signal_id) { const { data } = await db.from("signals").select("id, grade, model, direction, entry, stop_loss, take_profit, reasoning").eq("id", pos.signal_id).eq("user_id", pos.user_id).maybeSingle(); sig = data || null; }
     const rr = pos.take_profit != null ? Math.abs(pos.take_profit - pos.entry_price) / Math.abs(pos.entry_price - pos.stop_loss) : null;
-    const { data, error } = await db.from("trades").insert({
+    const base = {
       user_id: pos.user_id, trade_date: now.toISOString().slice(0, 10), pair: pos.pair, direction: pos.direction,
-      session: M.sessionOf(now), model: "terminal", entry: pos.entry_price, stop_loss: pos.stop_loss, take_profit: pos.take_profit,
+      session: M.sessionOf(now), model: sig?.model || "terminal", entry: pos.entry_price, stop_loss: pos.stop_loss, take_profit: pos.take_profit,
       risk_percent: pos.risk_percent != null ? M.round(Number(pos.risk_percent), 2) : null,
       planned_rr: rr != null ? M.round(rr, 2) : null, outcome: "open",
       notes: `Paper trade from Terminal (${pos.lots} lots, ${pos.order_type}).`,
-    }).select("id").single();
+    };
+    const extra = {};
+    if (sig) {
+      const ai = sig.reasoning?.ai, risk = Math.abs(Number(sig.entry) - Number(sig.stop_loss)) || 1;
+      const near = (a, b) => Math.abs(Number(a) - Number(b)) <= 0.1 * risk;
+      const followed = near(pos.entry_price, sig.entry) && near(pos.stop_loss, sig.stop_loss) && (pos.take_profit == null || Math.abs(Number(pos.take_profit) - Number(sig.take_profit)) <= 0.25 * risk);
+      const aiTxt = ai ? `${ai.agreement} (${ai.verdict} ${ai.confidence}%)` : null;
+      base.followed_plan = followed;
+      base.notes += ` From scanner signal: grade ${sig.grade} ${sig.direction}, plan entry ${sig.entry} / SL ${sig.stop_loss} / TP ${sig.take_profit}${aiTxt ? `, AI ${aiTxt}` : ""}. ${followed ? "Followed the plan." : "Levels differ from the plan."}`;
+      Object.assign(extra, { signal_id: sig.id, signal_grade: sig.grade, signal_ai: aiTxt });
+    }
+    let { data, error } = await db.from("trades").insert({ ...base, ...extra }).select("id").single();
+    if (error && sig) ({ data, error } = await db.from("trades").insert(base).select("id").single()); // link columns not created yet: still journal it
     if (error) { console.warn("[terminal] journal insert failed:", error.message); return null; }
     return data.id;
   } catch (e) { console.warn("[terminal] journal insert error:", e.message); return null; }
@@ -200,7 +215,9 @@ async function placeOrder(db, userId, input, now = new Date()) {
     opened_at: orderType === "market" ? now.toISOString() : null,
   };
   if (ctx.relay?.active) { row.status = "pending"; row.opened_at = null; row.relay_state = "sending"; row.relay_login = String(ctx.relay.account.login); }
-  const { data, error } = await db.from("paper_positions").insert(row).select("*").single();
+  const sigId = typeof input.signalId === "string" && /^[0-9a-f-]{36}$/i.test(input.signalId) ? input.signalId : null;
+  let { data, error } = await db.from("paper_positions").insert(sigId ? { ...row, signal_id: sigId } : row).select("*").single();
+  if (error && sigId) ({ data, error } = await db.from("paper_positions").insert(row).select("*").single()); // column not created yet
   if (error) throw new OrderError(error.message, 500);
 
   if (ctx.relay?.active) {

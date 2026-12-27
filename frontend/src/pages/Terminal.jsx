@@ -198,7 +198,7 @@ export default function Terminal() {
   const loadSignal = () => {
     if (!signal) return;
     // the plan is a limit entry at the zone, so load it as a limit order (the ticket never places anything by itself)
-    setPrefill({ pair, direction: signal.direction, entry: Number(signal.entry), sl: Number(signal.stop_loss), tp: Number(signal.take_profit), orderType: "limit", n: Date.now() });
+    setPrefill({ pair, direction: signal.direction, entry: Number(signal.entry), sl: Number(signal.stop_loss), tp: Number(signal.take_profit), orderType: "limit", signalId: signal.id, n: Date.now() });
     setTab("order");
   };
   // Arrived from the Signals page with "Load in Terminal": fill the order ticket, but do NOT place it.
@@ -208,7 +208,7 @@ export default function Terminal() {
     let s; try { s = JSON.parse(raw); } catch { return; }
     if (!s || !s.pair || Date.now() - (s.t || 0) > 5 * 60 * 1000) return;
     setPair(s.pair); setTab("order");
-    setPrefill({ pair: s.pair, direction: s.direction, entry: Number(s.entry), sl: Number(s.sl), tp: Number(s.tp), orderType: "limit", n: Date.now() });
+    setPrefill({ pair: s.pair, direction: s.direction, entry: Number(s.entry), sl: Number(s.sl), tp: Number(s.tp), orderType: "limit", signalId: s.id, n: Date.now() });
     const done = s.state && !["pending", "active", "filled"].includes(s.state);
     notify(done ? `This ${s.pair} signal already ended (${s.state}). Values are loaded for reference only.` : `${s.pair} ${s.direction === "long" ? "BUY" : "SELL"} limit loaded: entry ${s.entry}, SL ${s.sl}, TP ${s.tp}. Edit anything, then press Place order. Nothing has been placed.`, done ? "info" : "good");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -296,7 +296,7 @@ export default function Terminal() {
             {tab === "order" && (
               <>
                 <OrderTicket pair={pair} quote={quote} spec={spec} account={account} criteriaDone={criteriaDone} requireChecklist={requireChecklist}
-                  prefill={prefill} atr={atr} external={external} onDraft={setDraft} onPlaced={() => { refreshPositions(); }} notify={notify} />
+                  prefill={prefill} atr={atr} external={external} onDraft={setDraft} onPlaced={() => { setPrefill(null); refreshPositions(); }} notify={notify} />
                 <label className="tm-check pad">
                   <input type="checkbox" checked={requireChecklist} onChange={(e) => setRequireChecklist(e.target.checked)} />
                   <span>Require the Plan checklist before an order</span>

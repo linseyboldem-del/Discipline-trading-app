@@ -43,6 +43,7 @@ CANDLE_SECONDS = 15
 SPEC_SECONDS = 300
 CATALOG_SECONDS = 600
 BACKFILL_CANDLES = 3000  # first pass per symbol/timeframe (deep history for indicators)
+BACKFILL_M15 = int(os.getenv("BACKFILL_M15", "15000"))  # ~5 months of M15 so the Backtest has enough trades to mean something
 LIVE_CANDLES = 3         # every later pass
 MAX_STREAM = 60
 SELECT_RETRY_SECONDS = 30
@@ -394,7 +395,7 @@ def main():
             if loop_start - last_candle >= CANDLE_SECONDS:
                 wanted = {(p, tf) for p in core for tf in TIMEFRAMES}
                 wanted |= {(c["pair"], c["timeframe"]) for c in want.get("candles", [])}
-                batch = collect_candles(mt5, sorted(wanted), lambda p, tf: LIVE_CANDLES if (p, tf) in backfilled else BACKFILL_CANDLES)
+                batch = collect_candles(mt5, sorted(wanted), lambda p, tf: LIVE_CANDLES if (p, tf) in backfilled else (BACKFILL_M15 if tf == "M15" else BACKFILL_CANDLES))
                 total = 0
                 for part in chunk_batch(batch):
                     total += post(session, "/api/terminal/ingest/candles", {"batch": part}, timeout=60).get("ingested", 0)
