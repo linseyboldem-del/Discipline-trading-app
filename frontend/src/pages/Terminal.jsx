@@ -163,6 +163,8 @@ export default function Terminal() {
   const quote = qState === "live" && specs[pair] ? quotes[pair] : null;
   const pairPositions = useMemo(() => [...open, ...pending].filter((p) => p.pair === pair), [open, pending, pair]);
   // Only show a signal that is still tradeable: newest first, from the current engine (it has a plan), still waiting or live, with reward at least equal to risk.
+  // every recent signal from the current engine for this pair (history stays visible as markers on the candles)
+  const pairSignals = useMemo(() => signals.filter((s) => s.pair === pair && s.reasoning?.plan && !["invalidated"].includes(s.reasoning?.lifecycle?.state)).slice(0, 12), [signals, pair]);
   const signal = useMemo(() => {
     const ok = (s) => {
       if (s.pair !== pair || s.status !== "new") return false;
@@ -255,7 +257,7 @@ export default function Terminal() {
           <div className="tm-chartarea">
             {view === "single" && <div className="tm-axisnote">Chart time = MT5 server time</div>}
             {view === "single" ? (
-              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} ai={aiPlans[pair] || null} draft={draft} interactive tools onUseInOrder={useInOrder} onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
+              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} pairSignals={pairSignals} ai={aiPlans[pair] || null} draft={draft} interactive tools onUseInOrder={useInOrder} onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
             ) : (
               <div className="tm-grid">
                 {(favs || boot.defaultPairs).slice(0, 24).map((p) => {
