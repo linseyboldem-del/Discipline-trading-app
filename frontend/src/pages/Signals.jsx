@@ -158,9 +158,9 @@ export default function Signals() {
                   </div>
                   <div className="flex gap-2 text-xs items-center">
                     <button
-                      onClick={() => { try { localStorage.setItem("term_pair", s.pair); } catch { /* ignore */ } navigate("/terminal"); }}
+                      onClick={() => { try { localStorage.setItem("term_pair", s.pair); localStorage.setItem("term_load_signal", JSON.stringify({ id: s.id, pair: s.pair, direction: s.direction, grade: s.grade, entry: s.entry, sl: s.stop_loss, tp: s.take_profit, state: s.reasoning?.lifecycle?.state || null, t: Date.now() })); } catch { /* ignore */ } navigate("/terminal"); }}
                       className="px-2 py-1 rounded border border-gold text-gold flex items-center gap-1"
-                    ><CandlestickChart size={12} /> Open in Terminal</button>
+                    ><CandlestickChart size={12} /> Load in Terminal</button>
                     {["acted_on", "skipped"].map((st) => (
                       <button
                         key={st}

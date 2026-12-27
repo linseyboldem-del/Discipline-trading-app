@@ -95,7 +95,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
         const tps = [pl.tp1, pl.tp2, pl.tp3].map((x) => (x?.price != null ? Number(x.price) : null));
         const hitE = (b) => (long ? b.low <= E : b.high >= E), hitSL = (b) => (long ? b.low <= SL : b.high >= SL), hitTP = (b, v) => (long ? b.high >= v : b.low <= v);
         const startT = Math.floor(new Date(s.candle_time).getTime() / 1000) + 900; // the signal candle (M15) must close before the limit order exists
-        let filled = null;
+        let filled = null, stage = 0, stop = SL;
         for (const b of bars) {
           if (b.time < startT) continue;
           if (!filled) {
@@ -103,9 +103,11 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
             else if (hitSL(b)) { out.push({ time: b.time, position: long ? "aboveBar" : "belowBar", shape: "square", color: "#8b95a7", text: "NOT FILLED (stop level hit first)" }); break; }
             continue;
           }
-          if (hitSL(b)) { out.push({ time: b.time, position: long ? "aboveBar" : "belowBar", shape: "square", color: "#ef5350", text: "STOPPED" }); break; }
-          let last = -1; tps.forEach((v, i) => { if (v != null && hitTP(b, v)) last = i; });
-          if (last >= 0) { out.push({ time: b.time, position: long ? "aboveBar" : "belowBar", shape: "square", color: "#26a69a", text: `TP${last + 1} HIT` }); if (last === 2 || !tps[last + 1]) break; tps.splice(0, last + 1, ...Array(last + 1).fill(null)); }
+          // same rules as the engine: stop first; TP1 moves the stop to breakeven, TP2 moves it to TP1
+          const hitStop = long ? b.low <= stop : b.high >= stop;
+          if (hitStop) { const lab = stage === 0 ? "STOPPED -1R" : stage === 1 ? "BREAKEVEN STOP" : `STOPPED AT TP${stage}`; out.push({ time: b.time, position: long ? "aboveBar" : "belowBar", shape: "square", color: stage === 0 ? "#ef5350" : "#8b95a7", text: lab }); break; }
+          let reached = stage; for (let q = stage; q < 3; q++) { if (tps[q] != null && hitTP(b, tps[q])) reached = q + 1; else break; }
+          if (reached > stage) { stage = reached; out.push({ time: b.time, position: long ? "aboveBar" : "belowBar", shape: "square", color: "#26a69a", text: `TP${stage} HIT` }); stop = stage === 1 ? E : tps[stage - 2]; if (stage >= 3 || tps[stage] == null) break; }
         }
       }
     }
