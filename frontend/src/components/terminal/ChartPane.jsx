@@ -78,13 +78,13 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
   const markersRef = useRef(() => {});
   markersRef.current = () => {
     const series = seriesRef.current, bars = barsRef.current;
-    if (!series || compact) return;
+    if (!series) return;
     const snap = (ms) => { // newest bar that opened at or before this moment
       const t = Math.floor(ms / 1000); if (!bars.length || t < bars[0].time) return null;
       let lo = 0, hi = bars.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (bars[m].time <= t) lo = m; else hi = m - 1; } return bars[lo].time;
     };
     const out = [];
-    for (const s of latest.current.pairSignals || []) {
+    for (const s of compact ? [] : latest.current.pairSignals || []) {
       const long = s.direction === "long", lc = s.reasoning?.lifecycle || {}, tag = `${s.grade} ${long ? "BUY" : "SELL"}`;
       const t0 = snap(new Date(s.candle_time).getTime());
       if (t0 != null) out.push({ time: t0, position: long ? "belowBar" : "aboveBar", shape: long ? "arrowUp" : "arrowDown", color: "#6ea8fe", text: `SIGNAL ${tag}` });
@@ -109,12 +109,14 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
         }
       }
     }
-    for (const p of latest.current.positions || []) {
+    for (const p of compact ? [] : latest.current.positions || []) {
       if (p.status === "open" && p.opened_at) { const tp = snap(new Date(p.opened_at).getTime()); if (tp != null) out.push({ time: tp, position: "inBar", shape: "circle", color: p.direction === "long" || p.side === "buy" ? "#2f9e5b" : "#d9534f", text: `MY ${String(p.side || p.direction || "").toUpperCase()}` }); }
     }
+    for (const m of series.__indMarkers || []) out.push(m); // indicator markers share the same series; one owner draws both
     out.sort((a, b) => a.time - b.time);
     try { series.setMarkers(out); } catch { /* ignore */ }
   };
+  useEffect(() => { const s = seriesRef.current; if (s) s.__redrawMarkers = () => markersRef.current(); }, [api]);
   const mkKey = JSON.stringify([(pairSignals || []).map((s) => [s.id, s.reasoning?.lifecycle?.state, s.reasoning?.lifecycle?.filledAt, s.reasoning?.lifecycle?.closedAt]), positions.map((p) => [p.id, p.status])]);
   useEffect(() => { markersRef.current(); }, [mkKey, pair, timeframe]);
 

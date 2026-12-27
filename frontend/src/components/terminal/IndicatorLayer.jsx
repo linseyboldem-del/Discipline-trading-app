@@ -51,7 +51,7 @@ export default function IndicatorLayer({ chart, series, barsRef, slots, htfRef, 
     for (const [k, s] of [...lineRefs.current]) if (!want.has(k)) { try { chart.removeSeries(s); } catch { /* gone */ } lineRefs.current.delete(k); }
     levelRefs.current.forEach((l) => { try { series.removePriceLine(l); } catch { /* gone */ } });
     levelRefs.current = res.flatMap((r) => r.levels).map((l) => series.createPriceLine({ price: l.price, color: l.color, lineWidth: 1, lineStyle: l.style === 1 ? LineStyle.Solid : LineStyle.Dashed, axisLabelVisible: true, title: l.title }));
-    try { series.setMarkers(res.flatMap((r) => r.markers).map(({ time, position, shape, color, text }) => ({ time, position, shape, color, text })).sort((a, b) => a.time - b.time)); } catch { /* ignore */ }
+    try { series.__indMarkers = res.flatMap((r) => r.markers).map(({ time, position, shape, color, text }) => ({ time, position, shape, color, text })); if (series.__redrawMarkers) series.__redrawMarkers(); else series.setMarkers(series.__indMarkers.sort((a, b) => a.time - b.time)); } catch { /* ignore */ }
     zonesRef.current = res.flatMap((r) => r.zones);
     segsRef.current = res.flatMap((r) => r.segments || []);
     textsRef.current = res.flatMap((r) => r.texts || []);
@@ -67,7 +67,7 @@ export default function IndicatorLayer({ chart, series, barsRef, slots, htfRef, 
     for (const s of lineRefs.current.values()) { try { chart.removeSeries(s); } catch { /* chart gone */ } }
     lineRefs.current.clear();
     levelRefs.current.forEach((l) => { try { series.removePriceLine(l); } catch { /* gone */ } });
-    try { series.setMarkers([]); } catch { /* gone */ }
+    try { series.__indMarkers = []; if (series.__redrawMarkers) series.__redrawMarkers(); else series.setMarkers([]); } catch { /* gone */ }
   }, [chart, series]);
 
   // redraw when the chart moves
