@@ -332,6 +332,11 @@ def main():
         loop_start = time.time()
         try:
             if not connected:
+                if MT5_PATH and not os.path.isfile(MT5_PATH):
+                    print(f"MT5_PATH does not exist: {MT5_PATH}")
+                    print("  Fix it: in PowerShell run  Get-Process terminal64 | Select-Object Id, Path  and copy the XM line into python-bridge/.env. Retrying in 15s")
+                    time.sleep(15)
+                    continue
                 ok = mt5.initialize(path=MT5_PATH) if MT5_PATH else mt5.initialize()
                 if not ok:
                     print("MT5 initialize() failed:", mt5.last_error(), "- is MetaTrader 5 open? Retrying in 10s")
