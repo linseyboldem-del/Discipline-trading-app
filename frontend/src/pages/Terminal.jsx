@@ -162,7 +162,17 @@ export default function Terminal() {
   const qState = quotes[pair]?.state || "none";
   const quote = qState === "live" && specs[pair] ? quotes[pair] : null;
   const pairPositions = useMemo(() => [...open, ...pending].filter((p) => p.pair === pair), [open, pending, pair]);
-  const signal = useMemo(() => signals.find((s) => s.pair === pair && s.status === "new") || null, [signals, pair]);
+  // Only show a signal that is still tradeable: newest first, from the current engine (it has a plan), still waiting or live, with reward at least equal to risk.
+  const signal = useMemo(() => {
+    const ok = (s) => {
+      if (s.pair !== pair || s.status !== "new") return false;
+      const st = s.reasoning?.lifecycle?.state;
+      if (!s.reasoning?.plan || (st && !["pending", "active", "filled"].includes(st))) return false;
+      const risk = Math.abs(Number(s.entry) - Number(s.stop_loss)), reward = Math.abs(Number(s.take_profit) - Number(s.entry));
+      return risk > 0 && reward >= risk;
+    };
+    return signals.filter(ok).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0] || null;
+  }, [signals, pair]);
   const anyLive = Object.values(quotes).some((q) => q.state === "live");
   const anyTick = Object.values(quotes).some((q) => q.state !== "none");
 

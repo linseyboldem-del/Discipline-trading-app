@@ -171,9 +171,12 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
     }
     if (signal && !compact) {
       const tag = `SIG ${signal.grade}`;
-      if (signal.entry != null) out.push({ key: "sg:en", price: Number(signal.entry), color: THEME.signal, style: LineStyle.Dotted, width: 1, title: `${tag} entry` });
-      if (signal.stop_loss != null) out.push({ key: "sg:sl", price: Number(signal.stop_loss), color: THEME.signal, style: LineStyle.Dotted, width: 1, title: `${tag} stop` });
-      if (signal.take_profit != null) out.push({ key: "sg:tp", price: Number(signal.take_profit), color: THEME.signal, style: LineStyle.Dotted, width: 1, title: `${tag} target` });
+      const pl = signal.reasoning?.plan, side = signal.direction === "long" ? "BUY" : "SELL";
+      if (signal.entry != null) out.push({ key: "sg:en", price: Number(signal.entry), color: THEME.signal, style: LineStyle.Solid, width: 2, title: `${tag} ${side} limit entry` });
+      if (signal.stop_loss != null) out.push({ key: "sg:sl", price: Number(signal.stop_loss), color: THEME.sell, style: LineStyle.Solid, width: 1, title: `${tag} stop` });
+      if (pl?.tp1) {
+        for (const [k, t, lab] of [["t1", pl.tp1, "TP1"], ["t2", pl.tp2, "TP2"], ["t3", pl.tp3, "TP3"]]) if (t?.price != null) out.push({ key: `sg:${k}`, price: Number(t.price), color: THEME.buy, style: LineStyle.Dotted, width: 1, title: `${tag} ${lab}${t.rr ? ` ${t.rr}R` : ""}` });
+      } else if (signal.take_profit != null) out.push({ key: "sg:tp", price: Number(signal.take_profit), color: THEME.buy, style: LineStyle.Dotted, width: 1, title: `${tag} target` });
     }
     if (ai && !compact) {
       const t = `AI ${ai.verdict === "long" ? "BUY" : "SELL"} ${ai.confidence}%`;

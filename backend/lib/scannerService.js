@@ -35,6 +35,8 @@ async function trackOutcomes(userId, pair, entryCandles, config, cache) {
   const { data: open } = await supabaseAdmin.from("signals").select("*").eq("user_id", userId).eq("pair", pair).in("status", ["new", "acted_on"]).order("created_at", { ascending: false }).limit(60);
   for (const sig of open || []) {
     const plan = sig.reasoning?.plan; const lc = sig.reasoning?.lifecycle;
+    // signals written by the old engine have no plan and often a target closer than the stop: retire them
+    if (!plan && sig.status === "new") { await supabaseAdmin.from("signals").update({ status: "expired" }).eq("id", sig.id); continue; }
     if (!plan || !lc || !LIVE.has(lc.state === "active" ? "filled" : lc.state)) continue;
     const mss = new Date(sig.candle_time).getTime();
     const ev = evaluatePlan({ direction: sig.direction, plan, mssTime: mss, candles: entryCandles.slice(0, -1) });
