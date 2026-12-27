@@ -56,12 +56,12 @@ async function complete({ system, user, maxTokens = 1200, json = true }) {
   const provider = pick(); if (!provider) throw new Error("No AI key set. Add GEMINI_API_KEY (free) or GROQ_API_KEY (free) on Render.");
   const key = process.env[PROVIDERS[provider].key];
   if (provider !== "anthropic" && !process.env.AI_ANALYST_MODEL) {
-    const models = await discover(provider, key);
-    if (!models.length) throw new Error(`Could not list the models your ${provider} key can use. Check the key is correct and active.`);
+    const models = [...(await discover(provider, key))];
+    if (!models.length) models.push(PROVIDERS[provider].model); // listing failed: try the default name
     let lastErr;
-    for (const m of models.slice(0, 4)) {
+    for (const m of models.slice(0, 5)) {
       try { return await run(provider, key, m, { system, user, maxTokens, json }); }
-      catch (e) { lastErr = e; if (!/404|does not exist|not found|no access|decommission|deprecat|400/i.test(e.message)) throw e; found[provider] = models.filter((x) => x !== m); }
+      catch (e) { lastErr = e; if (!/404|does not exist|not found|no access|decommission|deprecat|400|quota|rate limit|429|overloaded|503/i.test(e.message)) throw e; found[provider] = models.filter((x) => x !== m); }
     }
     throw lastErr;
   }
@@ -80,7 +80,8 @@ async function run(provider, key, model, { system, user, maxTokens, json }) {
   }
   if (provider === "groq" || provider === "openrouter") {
     const url = provider === "groq" ? "https://api.groq.com/openai/v1/chat/completions" : "https://openrouter.ai/api/v1/chat/completions";
-    const body = { model, temperature: 0.2, max_tokens: maxTokens, messages: [{ role: "system", content: system }, { role: "user", content: user }] };
+    const body = { model, temperature: 0.2, max_tokens: /gpt-oss|qwen3|deepseek|r1/i.test(model) ? maxTokens + 3000 : maxTokens, messages: [{ role: "system", content: system }, { role: "user", content: user }] };
+    if (/gpt-oss/i.test(model)) body.reasoning_effort = "low"; // reasoning models burn tokens thinking; keep it short on a free quota
     if (provider === "groq" && json) body.response_format = { type: "json_object" };
     let j;
     try { j = await post(url, { authorization: `Bearer ${key}` }, body); }

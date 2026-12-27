@@ -14,6 +14,8 @@ const iso = (t) => new Date(tms(t)).toISOString().slice(0, 16).replace("T", " ")
 const enabled = () => llm.available();
 
 function ema(vals, n) { if (vals.length < n) return null; const k = 2 / (n + 1); let e = vals.slice(0, n).reduce((a, b) => a + b, 0) / n; for (let i = n; i < vals.length; i++) e = vals[i] * k + e * (1 - k); return e; }
+let lastCallAt = 0; // free tiers also cap tokens PER MINUTE, so analyses are spaced apart
+let coolUntil = 0; // after a quota/rate-limit error, stop calling for a while so the free quota can recover
 const rows = (c, n) => c.slice(-n).map((x) => `${iso(x.time)} ${r5(x.open)} ${r5(x.high)} ${r5(x.low)} ${r5(x.close)}`).join("\n");
 
 function levels(c, atr) {
@@ -36,9 +38,9 @@ function buildContext(pair, tf) {
   if (d1) { const b = info(d1, 2); lines.push(`\nDAILY: structure=${b.structure}, EMA50=${b.ema50}, close=${r5(d1[d1.length - 1].close)}. Previous day high ${r5(d1[d1.length - 1].high)} low ${r5(d1[d1.length - 1].low)}`); }
   if (h4) { const b = info(h4, 3); lines.push(`H4: structure=${b.structure}, EMA50=${b.ema50}, close=${r5(h4[h4.length - 1].close)}`); const w = h4.slice(-60); lines.push(`H4 dealing range (last 60 bars): high ${r5(Math.max(...w.map((x) => x.high)))} low ${r5(Math.min(...w.map((x) => x.low)))}`); }
   lines.push(`\nUNSWEPT LIQUIDITY on ${entryKey} (swing highs/lows nobody has closed through):\n${levels(c, A).map((l) => `${l.side} ${l.price} (${l.kind}, ${l.at})`).join("\n") || "none"}`);
-  if (d1) lines.push(`\nDAILY candles (time open high low close), last 15:\n${rows(d1, 15)}`);
-  if (h4) lines.push(`\nH4 candles, last 30:\n${rows(h4, 30)}`);
-  lines.push(`\n${entryKey} candles, last 90 (oldest first, all CLOSED):\n${rows(c, 90)}`);
+  if (d1) lines.push(`\nDAILY candles (time open high low close), last 8:\n${rows(d1, 8)}`);
+  if (h4) lines.push(`\nH4 candles, last 16:\n${rows(h4, 16)}`);
+  lines.push(`\n${entryKey} candles, last 60 (oldest first, all CLOSED):\n${rows(c, 60)}`);
   lines.push(`\nRULE ENGINE (independent mechanical model: sweep -> structure shift -> zone):`);
   lines.push(engine.skipped ? `no valid setup. Reason: ${engine.reason}` : `${engine.direction} setup, grade ${engine.grade}: limit entry ${engine.entry}, SL ${engine.stopLoss}, TP2 ${engine.takeProfit}, RR ${engine.plannedRR}, state ${engine.state}. ${engine.reasoning.gradeExplanation}`);
   return { text: lines.join("\n"), A, last, entryKey, engine, price: last.close };
@@ -94,16 +96,20 @@ async function analyzeWithClaude(userId, pair, candlesByTf, { trigger = "manual"
     const { data: dup } = await supabaseAdmin.from("ai_analyses").select("id").eq("user_id", userId).eq("pair", pair).eq("candle_time", candleIso).neq("status", "error").limit(1);
     if (dup?.length) return { skipped: true, reason: "this candle was already analysed" };
   }
+  if (Date.now() < coolUntil) return { skipped: true, reason: `free AI quota is cooling down — retry in about ${Math.ceil((coolUntil - Date.now()) / 60000)} min` };
   if ((await callsToday(userId)) >= MAX_PER_DAY) return { skipped: true, reason: `daily AI limit reached (${MAX_PER_DAY} analyses / 24h)` };
 
   const row = { user_id: userId, pair, candle_time: candleIso, trigger, model: llm.info().model };
   let j, usage = {};
   try {
+    const gap = 15000 - (Date.now() - lastCallAt); if (gap > 0) await new Promise((r) => setTimeout(r, gap));
+    lastCallAt = Date.now();
     const out = await llm.complete({ system: SYSTEM, user: ctx.text, maxTokens: 1200 });
     usage = { input_tokens: out.usage?.input, output_tokens: out.usage?.output };
     row.model = out.model;
     j = parseJson(out.text);
   } catch (e) {
+    if (/quota|rate limit|429/i.test(e.message)) { coolUntil = Date.now() + 10 * 60 * 1000; throw e; } // not stored: it is not an analysis result
     await supabaseAdmin.from("ai_analyses").insert({ ...row, verdict: "none", status: "error", reject_reason: String(e.message || e).slice(0, 300) });
     throw e;
   }
