@@ -151,3 +151,13 @@
 .tm-dash.kv{background:#131722f2;border-color:#434651}.tm-dash.kv .tm-dash-h{background:#1e222d;color:#e6a100;text-align:left}
 .tm-dash.kv .tm-dash-r{justify-content:flex-start;gap:8px;border-top:1px solid #2a2e39;padding:2px 6px}
 .tm-dash.kv .tm-dash-r span{width:100px;flex:none;color:#9598a1}.tm-dash.kv .tm-dash-r b{text-align:left;font-weight:500;white-space:nowrap}
+
+/* v26 discipline panel */
+.tm-disc{border-bottom:1px solid #1c2845;padding:8px 12px;background:#0a1226}
+.tm-disc.locked{background:#2a1218;border-bottom-color:#7a2433}
+.tm-disc-head{display:flex;gap:8px;align-items:center;width:100%;background:none;border:0;color:#e6e9f0;font:inherit;cursor:pointer;padding:0}
+.tm-disc-head b{flex:1;text-align:left}.tm-disc-head .ok{color:#34d399;font-size:12px}.tm-disc-head .no{color:#f87171;font-size:12px;font-weight:600}
+.tm-disc-msg{margin:6px 0 0;color:#fca5a5;font-size:12px;line-height:1.35}
+.tm-disc-body{margin-top:8px;display:grid;gap:7px;font-size:12px}
+.tm-bar{height:5px;border-radius:3px;background:#16213a;overflow:hidden;margin-top:3px}.tm-bar i{display:block;height:100%;background:#d4a84b}.tm-bar i.bad{background:#f87171}.tm-bar i.good{background:#34d399}
+.tm-disc-foot{margin:2px 0 0;font-size:11px}

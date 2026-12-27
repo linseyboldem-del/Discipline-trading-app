@@ -4,6 +4,7 @@ const M = require("./paperMath");
 
 const Mk = require("./market");
 const G = require("./guardrails");
+const HL = require("./hardLock");
 const News = require("./news");
 const Relay = require("./relay");
 const { setQuotes, setSpecs, getQuote, getSpec, hasSpec, isLive } = Mk;
@@ -45,18 +46,29 @@ async function loadContext(db, userId, now = new Date()) {
 async function getAccount(db, userId, now = new Date()) {
   const c = await loadContext(db, userId, now);
   const todayPnl = c.todayClosed.reduce((s, p) => s + Number(p.pnl || 0), 0);
-  const lossLimit = (Number(c.rules.daily_loss_limit_percent) / 100) * c.startBalance;
-  const violations = [];
-  if (todayPnl <= -lossLimit + 1e-9) violations.push("Daily loss limit hit — stop trading for today");
-  if (c.todayOpened.length >= Number(c.rules.max_trades_per_day)) violations.push("Daily trade limit used");
-  violations.push(...G.accountReasons({ edge: c.edge, now, tz: c.tz, todayClosed: c.todayClosed, closedAll: c.closed, startingCapital: c.startingCapital, startOfDayFn: M.startOfDay }));
-  if (c.relay?.blocked) violations.push(c.relay.blocked);
   const ed = G.withDefaults(c.edge);
+  const pctLimit = (Number(c.rules.daily_loss_limit_percent) / 100) * c.startBalance;
+  const usdLimit = Number(ed.daily_loss_usd) > 0 ? Number(ed.daily_loss_usd) : null;
+  const lossLimit = usdLimit != null ? Math.min(pctLimit, usdLimit) : pctLimit;
+  const target = G.profitTarget(ed, c.startBalance);
+  let violations = [];
+  if (todayPnl <= -pctLimit + 1e-9) violations.push("Daily loss limit hit — stop trading for today");
+  if (c.todayOpened.length >= Number(c.rules.max_trades_per_day)) violations.push("Daily trade limit used");
+  violations.push(...G.accountReasons({ edge: c.edge, now, tz: c.tz, todayClosed: c.todayClosed, closedAll: c.closed, startingCapital: c.startingCapital, startBalance: c.startBalance, startOfDayFn: M.startOfDay }));
+  if (c.relay?.blocked) violations.push(c.relay.blocked);
+  const hl = await HL.apply(db, userId, { edge: c.edge, now, tz: c.tz, reasons: violations });
+  violations = hl.reasons;
   const nx = News.nextHigh(now.getTime(), ed.news_impacts);
+  const losses = G.consecutiveLosses(c.todayClosed);
+  const ws = G.weekStart(now, c.tz);
+  const weekPnl = c.closed.filter((p) => p.closed_at && new Date(p.closed_at) >= M.startOfDay(ws, c.tz)).reduce((s, p) => s + Number(p.pnl || 0), 0);
   return {
-    balance: c.balance, equity: c.equity, floating: c.floating, startingCapital: c.startingCapital,
+    balance: c.balance, equity: c.equity, floating: c.floating, startingCapital: c.startingCapital, startBalance: c.startBalance,
     todayClosedPnl: todayPnl, tradesUsed: c.todayOpened.length, maxTrades: Number(c.rules.max_trades_per_day),
-    dailyLossLimit: lossLimit, maxRiskPct: Number(c.rules.max_risk_percent), minRR: Number(c.rules.min_risk_reward),
+    dailyLossLimit: lossLimit, dailyProfitTarget: target, consecutiveLosses: losses, maxConsecutiveLosses: Number(ed.max_consecutive_losses) || 0,
+    weekPnl, weeklyLossLimit: Number(ed.weekly_loss_limit_percent) > 0 ? (Number(ed.weekly_loss_limit_percent) / 100) * c.startingCapital : null,
+    hardLock: !!ed.hard_lock, lock: hl.lock,
+    maxRiskPct: Number(c.rules.max_risk_percent), maxRiskUsd: Number(ed.max_risk_usd) > 0 ? Number(ed.max_risk_usd) : null, minRR: Number(c.rules.min_risk_reward),
     allowedSessions: c.rules.allowed_sessions, violations, tradingAllowed: violations.length === 0,
     session: M.sessionOf(now),
     execution: c.relay?.active ? { mode: c.relay.live ? "live" : "demo", login: c.relay.account.login, server: c.relay.bridge.server, currency: c.relay.bridge.currency } : { mode: "paper", blocked: c.relay?.blocked || null },
@@ -204,9 +216,10 @@ async function placeOrder(db, userId, input, now = new Date()) {
     todayOpenedCount: ctx.todayOpened.length + ctx.pending.length, riskAmount, rr, now,
     checklistOk: !!input.checklistOk, requireChecklist: input.requireChecklist !== false,
   });
-  reasons.push(...G.accountReasons({ edge: ctx.edge, now, tz: ctx.tz, todayClosed: ctx.todayClosed, closedAll: ctx.closed, startingCapital: ctx.startingCapital, startOfDayFn: M.startOfDay }));
-  reasons.push(...G.orderReasons({ edge: ctx.edge, pair, now }));
-  if (reasons.length) throw new OrderError("Order blocked by your rules", 422, reasons);
+  reasons.push(...G.accountReasons({ edge: ctx.edge, now, tz: ctx.tz, todayClosed: ctx.todayClosed, closedAll: ctx.closed, startingCapital: ctx.startingCapital, startBalance: ctx.startBalance, startOfDayFn: M.startOfDay }));
+  reasons.push(...G.orderReasons({ edge: ctx.edge, pair, now, riskAmount }));
+  const locked = await HL.apply(db, userId, { edge: ctx.edge, now, tz: ctx.tz, reasons });
+  if (locked.reasons.length) throw new OrderError("Order blocked by your rules", 422, locked.reasons);
 
   const row = {
     user_id: userId, pair, direction, order_type: orderType, status: orderType === "market" ? "open" : "pending",

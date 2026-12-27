@@ -81,28 +81,70 @@ export function Watchlist({ pairs, quotes, specs, pair, onSelect, onRemove, onAd
   );
 }
 
-export function Alerts({ pair, quote, spec, alerts, setAlerts }) {
+// Live limits at the top of the side column: what is left today, and whether you are locked.
+export function DisciplinePanel({ account }) {
+  const [open, setOpen] = useState(true);
+  if (!account) return null;
+  const a = account;
+  const loss = Math.max(0, -a.todayClosedPnl), gain = Math.max(0, a.todayClosedPnl);
+  const bar = (label, used, max, txt, cls = "") => (
+    <div className="tm-disc-row" key={label}>
+      <div className="tm-row between"><span className="tm-label">{label}</span><span>{txt}</span></div>
+      <div className="tm-bar"><i className={cls} style={{ width: `${max > 0 ? Math.min(100, (used / max) * 100) : 0}%` }} /></div>
+    </div>
+  );
+  return (
+    <div className={`tm-disc ${a.tradingAllowed ? "" : "locked"}`}>
+      <button className="tm-disc-head" onClick={() => setOpen(!open)}>
+        <b>Discipline</b>
+        <span className={a.tradingAllowed ? "ok" : "no"}>{a.tradingAllowed ? "Trading open" : a.lock ? "Hard locked" : "Locked"}</span>
+        <span className="tm-muted">{open ? "−" : "+"}</span>
+      </button>
+      {!a.tradingAllowed && <p className="tm-disc-msg">{a.violations?.[0]}</p>}
+      {open && (
+        <div className="tm-disc-body">
+          {bar("Trades", a.tradesUsed, a.maxTrades, `${a.tradesUsed} / ${a.maxTrades}`, a.tradesUsed >= a.maxTrades ? "bad" : "")}
+          {bar("Loss today", loss, a.dailyLossLimit, `${(-loss).toFixed(2)} / -${Number(a.dailyLossLimit || 0).toFixed(2)}`, loss >= a.dailyLossLimit ? "bad" : "")}
+          {a.dailyProfitTarget != null && bar("Profit target", gain, a.dailyProfitTarget, `+${gain.toFixed(2)} / +${a.dailyProfitTarget.toFixed(2)}`, "good")}
+          {a.maxConsecutiveLosses > 0 && bar("Losses in a row", a.consecutiveLosses, a.maxConsecutiveLosses, `${a.consecutiveLosses} / ${a.maxConsecutiveLosses}`, a.consecutiveLosses >= a.maxConsecutiveLosses ? "bad" : "")}
+          <p className="tm-muted tm-disc-foot">Risk cap {a.maxRiskPct}%{a.maxRiskUsd ? ` / $${a.maxRiskUsd}` : ""} per trade · min R:R {a.minRR}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Alerts now live on the server: they keep watching with the Terminal closed and message your Telegram when price crosses.
+export function Alerts({ pair, quote, spec, alerts, onAdd, onRemove, mode, error }) {
   const [price, setPrice] = useState("");
-  const add = () => {
+  const [note, setNote] = useState("");
+  const add = async () => {
     const n = Number(price);
-    if (!n || !quote) return;
-    setAlerts([...alerts, { id: Date.now(), pair, price: n, dir: n >= quote.bid ? "above" : "below", fired: false }]);
-    setPrice("");
+    if (!n) return;
+    await onAdd({ pair, price: n, dir: quote ? (n >= quote.bid ? "above" : "below") : undefined, note: note.trim() || undefined });
+    setPrice(""); setNote("");
   };
+  const waiting = alerts.filter((a) => !a.fired_at && !a.fired), done = alerts.filter((a) => a.fired_at || a.fired);
   return (
     <div className="tm-pad">
       <div className="tm-row">
-        <input className="tm-input" type="number" step={spec.tick_size} placeholder={`Alert price for ${pair}`} value={price} onChange={(e) => setPrice(e.target.value)} />
+        <input className="tm-input" type="number" step={spec.tick_size} placeholder={`Alert price for ${pair}`} value={price} onChange={(e) => setPrice(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
         <button className="tm-btn" onClick={add}>Add</button>
       </div>
-      <p className="tm-muted">Alerts are checked in this browser tab while the Terminal is open (they do not run in the background).</p>
+      <input className="tm-input" style={{ width: "100%", marginTop: 6 }} maxLength={120} placeholder="Note (optional), e.g. London high sweep" value={note} onChange={(e) => setNote(e.target.value)} />
+      {mode === "server"
+        ? <p className="tm-muted">Server alerts: checked every few seconds while your bridge is running, even with this page closed. If Telegram is on in Settings, you get a message.</p>
+        : <p className="tm-muted">Saved in this browser only ({error || "server alerts not set up"}). Run schema_v26.sql in Supabase to get alerts that work with the page closed.</p>}
       {alerts.length === 0 && <p className="tm-muted">No alerts.</p>}
-      {alerts.map((a) => (
-        <div key={a.id} className={`tm-alert ${a.fired ? "fired" : ""}`}>
-          <span><b>{a.pair}</b> {a.dir} {a.price}</span>
-          <span>{a.fired ? "triggered" : "waiting"} <button className="tm-link" onClick={() => setAlerts(alerts.filter((x) => x.id !== a.id))}>remove</button></span>
-        </div>
-      ))}
+      {[...waiting, ...done].map((a) => {
+        const fired = !!(a.fired_at || a.fired);
+        return (
+          <div key={a.id} className={`tm-alert ${fired ? "fired" : ""}`}>
+            <span><b>{a.pair}</b> {a.dir} {a.price}{a.note ? <span className="tm-muted"> · {a.note}</span> : null}</span>
+            <span>{fired ? "triggered" : "waiting"} <button className="tm-link" onClick={() => onRemove(a.id)}>remove</button></span>
+          </div>
+        );
+      })}
     </div>
   );
 }

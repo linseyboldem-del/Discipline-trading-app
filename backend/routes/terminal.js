@@ -4,6 +4,10 @@ const { supabaseAdmin } = require("../db/supabaseAdmin");
 const engine = require("../lib/paperEngine");
 const mk = require("../lib/market");
 const Relay = require("../lib/relay");
+const Disc = require("../lib/discipline");
+const HL = require("../lib/hardLock");
+const G = require("../lib/guardrails");
+const Alerts = require("../lib/alerts");
 
 // Streamed by default (your scanner pairs). Everything else streams on demand.
 const DEFAULT_PAIRS = ["GOLD", "EURUSD", "GBPUSD", "USDJPY", "US30Cash", "Nasdaq", "BTCUSD", "GER40Cash"];
@@ -63,6 +67,34 @@ function userRouter(db) {
 
   r.get("/account", wrap(async (req, res) => res.json(await engine.getAccount(db, req.user.id))));
 
+  // Dashboard + sidebar: today's discipline, Edge Score (last 30 days) and the Protection Ready checklist
+  r.get("/discipline", wrap(async (req, res) => {
+    const now = new Date();
+    const [account, rulesQ, edgeQ, profQ] = await Promise.all([
+      engine.getAccount(db, req.user.id, now),
+      db.from("rules").select("*").eq("user_id", req.user.id).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
+      db.from("edge_settings").select("data").eq("user_id", req.user.id).maybeSingle().then((x) => x, () => ({ data: null })),
+      db.from("profiles").select("timezone").eq("id", req.user.id).maybeSingle(),
+    ]);
+    const tz = profQ.data?.timezone || "Africa/Nairobi";
+    const since = new Date(now.getTime() - 30 * 86400000).toISOString().slice(0, 10);
+    const { data: trades } = await db.from("trades").select("trade_date,outcome,realized_r,followed_plan,rule_violations,risk_percent,emotion_before").eq("user_id", req.user.id).gte("trade_date", since);
+    const rules = rulesQ.data || {};
+    res.json({
+      account, edgeScore: Disc.edgeScore(trades || [], rules.max_risk_percent),
+      today: Disc.todaySummary(trades || [], HL.dayKey(now, tz)), protection: Disc.protection(rules, edgeQ.data?.data || null),
+    });
+  }));
+
+  // Server-side price alerts (fire to Telegram even with the Terminal closed)
+  r.get("/alerts", wrap(async (req, res) => res.json({ alerts: await Alerts.list(db, req.user.id) })));
+  r.post("/alerts", wrap(async (req, res) => {
+    const a = await Alerts.create(db, req.user.id, req.body || {});
+    mk.touchSymbols([a.pair]);
+    res.status(201).json({ alert: a });
+  }));
+  r.delete("/alerts/:id", wrap(async (req, res) => res.json(await Alerts.remove(db, req.user.id, req.params.id))));
+
   r.get("/positions", wrap(async (req, res) => {
     const status = req.query.status;
     if (status === "failed") { // orders MT5 refused or that never reached it, last 15 minutes
@@ -116,8 +148,9 @@ function ingestRouter(db) {
     if (Array.isArray(specs)) mk.setSpecs(specs);
     const accepted = mk.setQuotes(quotes);
     const result = await engine.processTicks(db).catch((e) => { console.error("[terminal] processTicks:", e.message); return {}; });
+    Alerts.check(db).catch((e) => console.error("[alerts]", e.message));
     // Reply tells the bridge what to stream next.
-    const want = mk.getWants(result.activePairs || []);
+    const want = mk.getWants([...(result.activePairs || []), ...(await Alerts.pairs(db).catch(() => []))]);
     want.scanPairs = await scanPairs(db);
     want.watchTickets = await Relay.watchTickets(db).catch(() => []);
     want.commands = await Relay.claim(db).catch((e) => { console.error("[relay] claim:", e.message); return []; });

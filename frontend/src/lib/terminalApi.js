@@ -38,6 +38,10 @@ export const terminalApi = {
   closeAll: () => call("/api/terminal/positions/close-all", { method: "POST" }),
   cancel: (id) => call(`/api/terminal/orders/${id}`, { method: "DELETE" }),
   signals: () => call("/api/scanner/signals?limit=50"),
+  discipline: () => call("/api/terminal/discipline"),
+  alerts: () => call("/api/terminal/alerts"),
+  addAlert: (a) => call("/api/terminal/alerts", { method: "POST", body: JSON.stringify(a) }),
+  removeAlert: (id) => call(`/api/terminal/alerts/${id}`, { method: "DELETE" }),
 };
 
 export const brokerApi = {

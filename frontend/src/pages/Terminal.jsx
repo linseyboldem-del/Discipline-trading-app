@@ -8,7 +8,7 @@ import ChartPane from "../components/terminal/ChartPane";
 import OrderTicket from "../components/terminal/OrderTicket";
 import InstrumentPicker from "../components/terminal/InstrumentPicker";
 import PositionsPanel from "../components/terminal/PositionsPanel";
-import { PlanPanel, Watchlist, Alerts, PLAN } from "../components/terminal/SidePanels";
+import { PlanPanel, Watchlist, Alerts, DisciplinePanel, PLAN } from "../components/terminal/SidePanels";
 import "../components/terminal/terminal.css";
 
 const TF_LABEL = { M5: "5m", M15: "15m", H1: "1h", H4: "4h", D1: "D" };
@@ -36,6 +36,10 @@ export default function Terminal() {
   const [requireChecklist, setRequireChecklist] = useState(() => localStorage.getItem("term_req") !== "0");
   const [checks, setChecksState] = useState(PLAN.criteria.map(() => false));
   const [alerts, setAlertsState] = useState(() => loadJSON("term_alerts", []));
+  const [srvAlerts, setSrvAlerts] = useState([]);
+  const [alertMode, setAlertMode] = useState("local"); // "server" once the alerts table answers
+  const [alertErr, setAlertErr] = useState("");
+  const prevActive = useRef(null);
   const [fatal, setFatal] = useState(null);
   const [specs, setSpecs] = useState({});
   const [favs, setFavsState] = useState(() => loadJSON("term_favs", null));
@@ -139,9 +143,34 @@ export default function Terminal() {
   }, [boot, refreshPositions, refreshClosed, wantedKey]);
 
   // ---- alerts -------------------------------------------------------------
+  const loadAlerts = useCallback(async () => {
+    try {
+      const r = await terminalApi.alerts();
+      setAlertMode("server"); setAlertErr("");
+      const active = new Set(r.alerts.filter((a) => !a.fired_at).map((a) => a.id));
+      if (prevActive.current) {
+        for (const a of r.alerts) if (a.fired_at && prevActive.current.has(a.id)) {
+          notify(`ALERT ${a.pair} ${a.dir} ${a.price}${a.note ? ` · ${a.note}` : ""}`, "warn");
+          try { if (window.Notification?.permission === "granted") new Notification(`${a.pair} alert`, { body: `Price went ${a.dir} ${a.price}` }); } catch { /* ignore */ }
+        }
+      }
+      prevActive.current = active;
+      setSrvAlerts(r.alerts);
+    } catch (e) { setAlertMode("local"); setAlertErr(/missing/i.test(e.message) ? "alerts table missing" : e.message); }
+  }, [notify]);
+  useEffect(() => { loadAlerts(); const t = setInterval(loadAlerts, 6000); return () => clearInterval(t); }, [loadAlerts]);
+  const addAlert = async (a) => {
+    if (alertMode === "server") { try { await terminalApi.addAlert(a); await loadAlerts(); } catch (e) { onError(e); } return; }
+    setAlerts([...alerts, { id: Date.now(), pair: a.pair, price: a.price, dir: a.dir || "above", note: a.note, fired: false }]);
+  };
+  const removeAlert = async (id) => {
+    if (alertMode === "server") { try { await terminalApi.removeAlert(id); await loadAlerts(); } catch (e) { onError(e); } return; }
+    setAlerts(alerts.filter((x) => x.id !== id));
+  };
   const alertsRef = useRef(alerts);
   alertsRef.current = alerts;
   useEffect(() => {
+    if (alertMode === "server") return; // the server watches price now
     let changed = false;
     const next = alertsRef.current.map((a) => {
       const q = quotes[a.pair];
@@ -154,7 +183,7 @@ export default function Terminal() {
       return { ...a, fired: true };
     });
     if (changed) setAlerts(next);
-  }, [quotes]);
+  }, [quotes, alertMode]);
   const askNotifyPermission = () => { try { window.Notification?.requestPermission(); } catch { /* ignore */ } };
 
   // ---- derived ------------------------------------------------------------
@@ -287,6 +316,7 @@ export default function Terminal() {
         </div>
 
         <aside className="tm-side">
+          <DisciplinePanel account={account} />
           <div className="tm-tabs">
             {[["order", "Order"], ["plan", `Plan ${checks.filter(Boolean).length}/${PLAN.criteria.length}`], ["watch", "Watchlist"], ["alerts", "Alerts"]].map(([k, l]) => (
               <button key={k} className={tab === k ? "on" : ""} onClick={() => { setTab(k); if (k === "alerts") askNotifyPermission(); }}>{l}</button>
@@ -305,7 +335,7 @@ export default function Terminal() {
             )}
             {tab === "plan" && <PlanPanel pair={pair} checks={checks} setChecks={setChecks} signal={signal} onLoadSignal={loadSignal} />}
             {tab === "watch" && <Watchlist pairs={favs || boot.defaultPairs} quotes={quotes} specs={specs} pair={pair} onSelect={setPair} onRemove={(p) => setFavs(favs.filter((f) => f !== p))} onAdd={() => setPickerOpen(true)} />}
-            {tab === "alerts" && <Alerts pair={pair} quote={quote} spec={spec} alerts={alerts} setAlerts={setAlerts} />}
+            {tab === "alerts" && <Alerts pair={pair} quote={quote} spec={spec} alerts={alertMode === "server" ? srvAlerts : alerts} onAdd={addAlert} onRemove={removeAlert} mode={alertMode} error={alertErr} />}
           </div>
         </aside>
       </div>

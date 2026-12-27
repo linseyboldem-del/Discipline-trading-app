@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { terminalApi } from "../lib/terminalApi";
 import StatCard from "../components/StatCard";
 import EquityChart from "../components/EquityChart";
+import DisciplineCard from "../components/DisciplineCard";
 
 const money = (n) => (n == null || isNaN(n) ? "—" : `${n < 0 ? "-" : ""}$${Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 const signed = (n) => (n == null || isNaN(n) ? "—" : `${n >= 0 ? "+" : "-"}$${Math.abs(n).toFixed(2)}`);
@@ -67,6 +68,8 @@ export default function Dashboard() {
           <Mini label="Open positions" value={open.length} />
         </div>
       )}
+
+      <DisciplineCard />
 
       <div className="grid md:grid-cols-3 gap-4">
         {/* Guardrails */}
