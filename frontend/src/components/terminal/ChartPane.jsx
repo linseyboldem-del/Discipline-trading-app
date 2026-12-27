@@ -88,8 +88,26 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
       const long = s.direction === "long", lc = s.reasoning?.lifecycle || {}, tag = `${s.grade} ${long ? "BUY" : "SELL"}`;
       const t0 = snap(new Date(s.candle_time).getTime());
       if (t0 != null) out.push({ time: t0, position: long ? "belowBar" : "aboveBar", shape: long ? "arrowUp" : "arrowDown", color: "#6ea8fe", text: `SIGNAL ${tag}` });
-      if (lc.filledAt) { const t1 = snap(new Date(lc.filledAt).getTime()); if (t1 != null) out.push({ time: t1, position: "inBar", shape: "circle", color: "#d6a53a", text: `ENTRY ${s.entry}` }); }
-      if (lc.closedAt && lc.resultR != null && !["expired", "invalidated"].includes(lc.state)) { const t2 = snap(new Date(lc.closedAt).getTime()); if (t2 != null) out.push({ time: t2, position: long ? "aboveBar" : "belowBar", shape: "square", color: lc.resultR >= 0 ? "#26a69a" : "#ef5350", text: `${String(lc.state).toUpperCase()} ${lc.resultR >= 0 ? "+" : ""}${lc.resultR}R` }); }
+      // Replay the plan on the candles actually on screen, so the fill and exit land on the exact candle at any timeframe
+      // (this does not depend on when the scanner last ran).
+      const pl = s.reasoning?.plan, E = Number(s.entry), SL = Number(s.stop_loss);
+      if (pl && t0 != null && E && SL) {
+        const tps = [pl.tp1, pl.tp2, pl.tp3].map((x) => (x?.price != null ? Number(x.price) : null));
+        const hitE = (b) => (long ? b.low <= E : b.high >= E), hitSL = (b) => (long ? b.low <= SL : b.high >= SL), hitTP = (b, v) => (long ? b.high >= v : b.low <= v);
+        const startT = Math.floor(new Date(s.candle_time).getTime() / 1000) + 900; // the signal candle (M15) must close before the limit order exists
+        let filled = null;
+        for (const b of bars) {
+          if (b.time < startT) continue;
+          if (!filled) {
+            if (hitE(b)) { filled = b.time; out.push({ time: b.time, position: "inBar", shape: "circle", color: "#d6a53a", text: `FILLED ${E}` }); if (hitSL(b)) { out.push({ time: b.time, position: long ? "aboveBar" : "belowBar", shape: "square", color: "#ef5350", text: "SL -1R" }); break; } }
+            else if (hitSL(b)) { out.push({ time: b.time, position: long ? "aboveBar" : "belowBar", shape: "square", color: "#8b95a7", text: "NOT FILLED (stop level hit first)" }); break; }
+            continue;
+          }
+          if (hitSL(b)) { out.push({ time: b.time, position: long ? "aboveBar" : "belowBar", shape: "square", color: "#ef5350", text: "STOPPED" }); break; }
+          let last = -1; tps.forEach((v, i) => { if (v != null && hitTP(b, v)) last = i; });
+          if (last >= 0) { out.push({ time: b.time, position: long ? "aboveBar" : "belowBar", shape: "square", color: "#26a69a", text: `TP${last + 1} HIT` }); if (last === 2 || !tps[last + 1]) break; tps.splice(0, last + 1, ...Array(last + 1).fill(null)); }
+        }
+      }
     }
     for (const p of latest.current.positions || []) {
       if (p.status === "open" && p.opened_at) { const tp = snap(new Date(p.opened_at).getTime()); if (tp != null) out.push({ time: tp, position: "inBar", shape: "circle", color: p.direction === "long" || p.side === "buy" ? "#2f9e5b" : "#d9534f", text: `MY ${String(p.side || p.direction || "").toUpperCase()}` }); }
