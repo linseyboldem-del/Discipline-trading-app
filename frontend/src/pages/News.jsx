@@ -16,7 +16,15 @@ export default function News() {
   const [cur, setCur] = useState("all");
   const [now, setNow] = useState(Date.now());
 
-  const load = (refresh) => edgeApi.news(refresh).then((d) => { setData(d); setErr(""); }).catch((e) => setErr(e.message));
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const load = (refresh) => {
+    setBusy(true);
+    return edgeApi.news(refresh).then((d) => {
+      setData(d); setErr("");
+      if (refresh) setNote(d.throttled ? `Just refreshed a moment ago. Try again in ${d.retryInSec}s.` : d.refreshed ? `Calendar updated at ${new Date().toLocaleTimeString()}.` : `The free calendar feed is rate-limiting us, so you are seeing the last saved copy (${new Date(d.fetchedAt).toLocaleTimeString()}). It retries automatically every few minutes.`);
+    }).catch((e) => { setErr(e.message); if (refresh) setNote(""); }).finally(() => setBusy(false));
+  };
   useEffect(() => { load(); const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
 
   const events = (data?.events || []).filter((e) => (impact === "all" ? e.impact !== "holiday" : impact === "medium" ? ["high", "medium"].includes(e.impact) : e.impact === "high") && (cur === "all" || e.currency === cur));
@@ -30,9 +38,10 @@ export default function News() {
           <h2 className="text-xl font-semibold flex items-center gap-2"><Newspaper size={20} className="text-gold" /> News</h2>
           <p className="text-sm text-muted">This week's economic calendar. Your Guardrails block orders on affected pairs around the high-impact releases.</p>
         </div>
-        <button className="btn-secondary flex items-center gap-1 text-sm" onClick={() => load(true)}><RefreshCw size={14} /> Refresh</button>
+        <button className="btn-secondary flex items-center gap-1 text-sm" disabled={busy} onClick={() => load(true)}><RefreshCw size={14} className={busy ? "animate-spin" : ""} /> {busy ? "Refreshing…" : "Refresh"}</button>
       </div>
 
+      {note && <div className="card text-sm">{note}</div>}
       {(err || data?.error) && <div className="card border-warn text-sm text-warn">The calendar feed could not be reached ({err || data.error}). News blocking is paused until it loads again. Check the news yourself before trading.</div>}
       {next && <div className="card text-sm"><span className="text-muted">Next high-impact event: </span><b>{next.currency} {next.title}</b> <span className="text-bad">{fmtCountdown(next.time - now)}</span></div>}
 

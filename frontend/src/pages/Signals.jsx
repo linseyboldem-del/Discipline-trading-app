@@ -26,6 +26,7 @@ export default function Signals() {
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState("");
+  const [scanNote, setScanNote] = useState("");
   const [expanded, setExpanded] = useState({});
   const [stats, setStats] = useState(null);
   const [onlyGoodRR, setOnlyGoodRR] = useState(true);
@@ -53,7 +54,9 @@ export default function Signals() {
     setScanning(true);
     setError("");
     try {
-      await api.runScan();
+      const r = await api.runScan(); const res = r?.results || [];
+      const live = res.filter((x) => !x.skipped).length, closed = res.filter((x) => x.stale).length, other = res.filter((x) => x.skipped && !x.stale);
+      setScanNote(`Scanned ${res.length} pairs at ${new Date().toLocaleTimeString()}: ${live} setups found, ${closed} closed or not live${other.length ? `, ${other.length} with no setup right now` : ""}.`);
       await loadSignals();
     } catch (err) {
       setError(err.message);
@@ -87,6 +90,8 @@ export default function Signals() {
           {scanning ? "Scanning..." : "Scan Now"}
         </button>
       </div>
+
+      {scanNote && <div className="card text-sm">{scanNote}</div>}
 
       {stats?.ALL && stats.ALL.closed > 0 && (
         <div className="card flex flex-wrap gap-x-8 gap-y-2 text-sm">

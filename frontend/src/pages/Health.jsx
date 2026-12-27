@@ -10,7 +10,14 @@ export default function Health() {
   const [h, setH] = useState(null);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
-  const load = () => api.health().then((x) => { setH(x); setErr(""); }).catch((e) => setErr(e.message));
+  const [busy, setBusy] = useState(false), [scanMsg, setScanMsg] = useState("");
+  const load = () => { setBusy(true); return api.health().then((x) => { setH(x); setErr(""); }).catch((e) => setErr(e.message)).finally(() => setBusy(false)); };
+  async function scanNow() {
+    setScanMsg("Scanning all your pairs…"); setBusy(true);
+    try { const r = await api.runScan(); const res = r.results || []; setScanMsg(`Scan finished at ${new Date().toLocaleTimeString()}: ${res.filter((x) => !x.skipped).length} setups, ${res.filter((x) => x.stale).length} pairs closed or stale, ${res.filter((x) => x.skipped && !x.stale).length} with no setup or no data.`); }
+    catch (e) { setScanMsg(e.message); }
+    await load();
+  }
   useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, []);
   async function tg() { setMsg("Sending..."); try { await api.telegramTest(); setMsg("Sent. Check Telegram."); } catch (e) { setMsg(e.message); } }
 
@@ -22,9 +29,11 @@ export default function Health() {
           <h2 className="text-xl font-semibold flex items-center gap-2"><Activity className="text-gold" size={22} /> System Health</h2>
           <p className="text-sm text-muted">Everything that can silently stop working, in one place. Refreshes every 20 seconds.</p>
         </div>
-        <button onClick={load} className="btn-secondary flex items-center gap-2"><RefreshCw size={14} /> Refresh</button>
+        <div className="flex gap-2"><button onClick={scanNow} disabled={busy} className="btn-secondary flex items-center gap-2"><Activity size={14} /> Scan now</button><button onClick={load} disabled={busy} className="btn-secondary flex items-center gap-2"><RefreshCw size={14} className={busy ? "animate-spin" : ""} /> {busy ? "Checking…" : "Refresh"}</button></div>
       </div>
       {err && <p className="text-bad text-sm">{err}</p>}
+      {scanMsg && <p className="text-sm card">{scanMsg}</p>}
+      {h && <p className="text-xs text-muted">Last checked {new Date(h.now).toLocaleTimeString()}</p>}
       {!h && !err && <p className="text-muted">Checking...</p>}
       {h && (
         <>

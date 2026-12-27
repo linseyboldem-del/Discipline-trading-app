@@ -89,8 +89,12 @@ module.exports = function edgeRouter(db) {
   const wrap = (fn) => (req, res) => fn(req, res).catch((e) => res.status(500).json({ error: e.message || String(e) }));
 
   r.get("/news", wrap(async (req, res) => {
-    const st = await News.ensure(req.query.refresh === "1");
-    res.json({ events: st.events, error: st.error, fetchedAt: st.at });
+    const force = req.query.refresh === "1";
+    const before = News.state().at;
+    const st = await News.ensure(force);
+    // tell the page what really happened, so the Refresh button never looks dead
+    const retryIn = force && st.at === before ? News.retryInSec() : 0;
+    res.json({ events: st.events, error: st.error, fetchedAt: st.at, refreshed: force && st.at !== before && !st.error, throttled: retryIn > 0, retryInSec: retryIn });
   }));
 
   r.get("/report", wrap(async (req, res) => {

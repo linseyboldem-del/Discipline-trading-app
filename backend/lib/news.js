@@ -92,4 +92,4 @@ function nextHigh(nowMs, impacts = ["high"]) {
   return cache.events.find((e) => impacts.includes(e.impact) && e.time >= nowMs - 5 * 60000) || null;
 }
 
-module.exports = { ensure, blocking, nextHigh, currenciesFor, state: () => cache, _setForTest: (events) => { cache = { at: Date.now(), events, error: null }; } };
+module.exports = { retryInSec: () => Math.max(0, Math.ceil((60000 - (Date.now() - lastTry)) / 1000)), ensure, blocking, nextHigh, currenciesFor, state: () => cache, _setForTest: (events) => { cache = { at: Date.now(), events, error: null }; } };
