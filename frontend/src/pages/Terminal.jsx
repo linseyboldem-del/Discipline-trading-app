@@ -248,7 +248,7 @@ export default function Terminal() {
               <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} ai={aiPlans[pair] || null} draft={draft} interactive tools onUseInOrder={useInOrder} onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
             ) : (
               <div className="tm-grid">
-                {(favs || boot.defaultPairs).slice(0, 12).map((p) => {
+                {(favs || boot.defaultPairs).slice(0, 24).map((p) => {
                   const q = quotes[p] && quotes[p].state === "live" && specs[p] ? quotes[p] : null;
                   return (
                     <div key={p} className="tm-cell" onClick={() => { setPair(p); setView("single"); }}>

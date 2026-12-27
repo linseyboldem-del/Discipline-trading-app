@@ -44,7 +44,7 @@ SPEC_SECONDS = 300
 CATALOG_SECONDS = 600
 BACKFILL_CANDLES = 3000  # first pass per symbol/timeframe (deep history for indicators)
 LIVE_CANDLES = 3         # every later pass
-MAX_STREAM = 40
+MAX_STREAM = 60
 SELECT_RETRY_SECONDS = 30
 MAGIC = 770077
 ALLOW_LIVE = os.getenv("ALLOW_LIVE", "") == "1"   # second lock for real-money accounts

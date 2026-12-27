@@ -12,7 +12,7 @@ const candleInterest = new Map(); // "pair|tf" -> last time the browser asked
 
 const FRESH_MS = 30_000;
 const INTEREST_MS = 90_000;
-const MAX_STREAM = 40;
+const MAX_STREAM = 60;
 
 function setQuotes(list) {
   const now = Date.now();

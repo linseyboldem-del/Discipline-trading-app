@@ -168,12 +168,28 @@ function gradeOf(ctx, s, tg, biasInfo) {
   return { score, grade, pts, session: sess };
 }
 
+// MT5 candle times are BROKER SERVER time (New York + 7h) written as if they were UTC. Convert to a real instant.
+function serverOffsetMs(ms) {
+  const d = new Date(ms), p = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour12: false, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(d);
+  const g = (t) => Number(p.find((x) => x.type === t).value);
+  const nyAsUtc = Date.UTC(g("year"), g("month") - 1, g("day"), g("hour") % 24, g("minute"));
+  return (7 * 3600 + (nyAsUtc - ms) / 1000) * 1000; // server minus UTC: +2h in winter, +3h in summer
+}
+// Market closed (weekend/holiday) or the bridge stopped: the newest closed candle is much older than it should be.
+function staleReason(c, tfSec, now) {
+  if (process.env.SIGNAL_STALE_CHECK === "0") return null;
+  const last = c[c.length - 1], open = tms(last.time), realClose = open + tfSec * 1000 - serverOffsetMs(open);
+  const ageMin = (now - realClose) / 60000, limit = (tfSec / 60) * 3 + 60;
+  return ageMin > limit ? `Market looks closed or data is not live (newest candle is ${ageMin >= 120 ? Math.round(ageMin / 60) + " h" : Math.round(ageMin) + " min"} old)` : null;
+}
+
 function analyze(pair, tf, opts = {}) {
   const o = { sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, ...opts };
   const entryKey = tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey];
   if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
   if (!d1 && !h4) return { pair, skipped: true, reason: "Need D1 or H4 candles for the trend bias" };
+  { const why = staleReason(c, TF_SEC[entryKey], opts.now ?? Date.now()); if (why) return { pair, skipped: true, stale: true, reason: why }; }
   const atr = atrSeries(c), n = c.length; if (atr[n - 1] == null) return { pair, skipped: true, reason: "Not enough candles for ATR" };
   const bD = d1 ? biasOf(d1, 2) : { dir: 0, structure: "n/a", note: "no D1 data" }, b4 = h4 ? biasOf(h4, 3) : { dir: 0, structure: "n/a", note: "no H4 data" };
   const pools = buildPools(c, atr[n - 1], d1), ctx = { c, atr, n, o, pools, h4, d1 };
@@ -221,4 +237,4 @@ function analyze(pair, tf, opts = {}) {
   };
 }
 
-module.exports = { analyze, TF_SEC, atrSeries, pivots, biasOf };
+module.exports = { staleReason, analyze, TF_SEC, atrSeries, pivots, biasOf };

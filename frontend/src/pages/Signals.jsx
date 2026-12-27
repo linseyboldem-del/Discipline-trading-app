@@ -175,6 +175,16 @@ export default function Signals() {
                     {STATE_LABEL[r.lifecycle.state][0]}{r.lifecycle.resultR != null && !["pending", "active"].includes(r.lifecycle.state) ? ` · ${r.lifecycle.resultR > 0 ? "+" : ""}${r.lifecycle.resultR}R` : ""}
                   </p>
                 )}
+                {(r.ai || r.newsRisk) && (
+                  <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                    {r.ai && (
+                      <span className={`px-2 py-1 rounded border ${r.ai.agreement === "agree" ? "border-good text-good" : r.ai.agreement === "disagree" ? "border-bad text-bad" : "border-line text-muted"}`} title={r.ai.summary || ""}>
+                        {r.ai.agreement === "agree" ? `AI agrees · ${r.ai.confidence}%` : r.ai.agreement === "disagree" ? `AI disagrees (${r.ai.verdict}) · ${r.ai.confidence}%` : "AI sees no clear trade"}
+                      </span>
+                    )}
+                    {r.newsRisk && <span className="px-2 py-1 rounded border border-warn text-warn">News risk: {r.newsRisk.currency} {r.newsRisk.title}</span>}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3 text-sm">
                   <Stat label={r.plan ? "Limit entry" : "Entry"} value={num(s.entry)} />
                   <Stat label="Stop Loss" value={num(s.stop_loss)} />

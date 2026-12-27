@@ -92,6 +92,7 @@ async function callsToday(userId) {
 async function analyzeWithClaude(userId, pair, candlesByTf, { trigger = "manual", config = null, force = false } = {}) {
   if (!enabled()) throw new Error("No AI key is set on the server. Add GEMINI_API_KEY or GROQ_API_KEY (both free) in Render → Environment.");
   const ctx = buildContext(pair, candlesByTf), candleIso = new Date(tms(ctx.last.time)).toISOString();
+  if (ctx.engine?.stale) return { skipped: true, reason: ctx.engine.reason }; // weekend / bridge stopped: analysing old candles would mislead
   if (!force) {
     const { data: dup } = await supabaseAdmin.from("ai_analyses").select("id").eq("user_id", userId).eq("pair", pair).eq("candle_time", candleIso).neq("status", "error").limit(1);
     if (dup?.length) return { skipped: true, reason: "this candle was already analysed" };

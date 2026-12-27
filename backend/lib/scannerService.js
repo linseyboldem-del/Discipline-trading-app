@@ -25,6 +25,7 @@ async function loadCandles(pair, timeframe, limit = 150) {
 }
 
 const { analyzeWithClaude, enabled: aiEnabled } = require("./aiAnalyst");
+const News = require("./news");
 const { evaluatePlan } = require("./detection/outcome");
 const GRADE_RANK = { A: 3, B: 2, C: 1 };
 const LIVE = new Set(["pending", "filled"]);
@@ -68,17 +69,23 @@ async function runScanForUser(userId) {
     const result = analyzePair(pair, candlesByTimeframe, {});
     results.push(result);
 
-    // Claude second opinion: only on a closed-candle basis (dedup inside) and, by default, only when the rule engine found a B/A candidate.
-    const aiMode = process.env.AI_ANALYST_MODE || "candidate";
-    if (aiEnabled() && aiMode !== "off" && (aiMode === "every" || (!result.skipped && GRADE_RANK[result.grade] >= 2))) {
-      try { await analyzeWithClaude(userId, pair, candlesByTimeframe, { trigger: aiMode === "every" ? "scheduled" : "candidate", config }); } catch (e) { console.error(`[ai] ${pair}:`, e.message); }
+    if (result.skipped) {
+      // no rule-engine setup: in "every" mode the AI may still look at the chart on its own
+      if (aiEnabled() && (process.env.AI_ANALYST_MODE || "candidate") === "every") {
+        try { await analyzeWithClaude(userId, pair, candlesByTimeframe, { trigger: "scheduled", config }); } catch (e) { console.error(`[ai] ${pair}:`, e.message); }
+      }
+      continue;
     }
-    if (result.skipped) continue;
 
     const candleIso = new Date(result.candleTime).toISOString();
     // The same setup (same pair + same structure-shift candle) must stay ONE signal: levels are frozen at first detection.
     const { data: existing } = await supabaseAdmin.from("signals").select("id").eq("user_id", userId).eq("pair", result.pair).eq("candle_time", candleIso).limit(1);
     if (existing && existing.length) continue;
+
+    // Event risk: a high-impact release for this instrument's currency within +-60 minutes
+    let newsRisk = null;
+    try { await News.ensure(); const hit = News.blocking(result.pair, Date.now(), 60)[0]; if (hit) newsRisk = { title: hit.title, currency: hit.currency, time: hit.time }; } catch { /* optional */ }
+    result.reasoning = { ...result.reasoning, ...(newsRisk ? { newsRisk } : {}) };
 
     const { error: insertErr, data: inserted } = await supabaseAdmin.from("signals").insert({
       user_id: userId, pair: result.pair, direction: result.direction === "bullish" ? "long" : "short", grade: result.grade, model: result.model,
@@ -87,8 +94,24 @@ async function runScanForUser(userId) {
     }).select().maybeSingle();
     if (insertErr) { console.error(`Failed to insert signal for ${pair}:`, insertErr.message); continue; }
 
+    // Second opinion from the AI (free provider), then record whether it AGREES with the rule engine
+    const aiMode = process.env.AI_ANALYST_MODE || "candidate";
+    if (aiEnabled() && aiMode !== "off" && GRADE_RANK[result.grade] >= 2) {
+      try {
+        const out = await analyzeWithClaude(userId, pair, candlesByTimeframe, { trigger: "candidate", config: null });
+        const a = out?.analysis;
+        if (a && a.status !== "error") {
+          const agree = a.verdict === "none" ? "neutral" : (a.verdict === "long") === (result.direction === "bullish") ? "agree" : "disagree";
+          result.reasoning = { ...result.reasoning, ai: { agreement: agree, verdict: a.verdict, confidence: a.confidence, status: a.status, summary: a.summary } };
+          await supabaseAdmin.from("signals").update({ reasoning: result.reasoning }).eq("id", inserted.id);
+        }
+      } catch (e) { console.error(`[ai] ${pair}:`, e.message); }
+    }
+    result.reasoning = result.reasoning || {};
+
+    const aiTag = result.reasoning.ai ? (result.reasoning.ai.agreement === "agree" ? `AI AGREES (${result.reasoning.ai.confidence}%)` : result.reasoning.ai.agreement === "disagree" ? "AI DISAGREES — be careful" : "AI: no clear view") : null;
     if (inserted && config.telegram_enabled && config.telegram_chat_id && (GRADE_RANK[inserted.grade] || 0) >= (GRADE_RANK[config.min_grade_for_alert] || 1)) {
-      await sendTelegramMessage(config.telegram_chat_id, formatSignalMessage(result));
+      await sendTelegramMessage(config.telegram_chat_id, formatSignalMessage({ ...result, aiTag, newsRisk }));
       await supabaseAdmin.from("signals").update({ notified: true }).eq("id", inserted.id);
     }
   }

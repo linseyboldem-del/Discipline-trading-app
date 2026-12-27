@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { Sunrise, Lock, Unlock, CheckCircle2, Circle } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
+import PairPicker from "../components/PairPicker";
 import { terminalApi, edgeApi } from "../lib/terminalApi";
 
 const ROUTINE = [
@@ -19,6 +20,7 @@ const day = () => new Date(new Date().getTime() + 3 * 3600000).toISOString().sli
 export default function Today() {
   const [plan, setPlan] = useState({ bias: {}, routine: ROUTINE.map(() => false), intention: "", locked: false, review: "" });
   const [pairs, setPairs] = useState(["GOLD", "EURUSD", "GBPUSD"]);
+  const [added, setAdded] = useState([]);
   const [account, setAccount] = useState(null);
   const [news, setNews] = useState(null);
   const [msg, setMsg] = useState(""), [err, setErr] = useState("");
@@ -46,7 +48,8 @@ export default function Today() {
 
   const update = (patch) => { if (plan.locked && !("review" in patch) && !("locked" in patch)) return; setPlan((p) => ({ ...p, ...patch })); setMsg(""); };
   const done = plan.routine.filter(Boolean).length;
-  const biasSet = pairs.filter((p) => plan.bias[p]?.dir).length;
+  const allPairs = [...new Set([...pairs, ...Object.keys(plan.bias || {}), ...added])];
+  const biasSet = allPairs.filter((p) => plan.bias[p]?.dir).length;
   const canLock = done === ROUTINE.length && biasSet > 0;
 
   async function lock() { const next = { ...plan, locked: true }; if (await save(next)) { setPlan(next); setMsg("Plan locked. Your bias for the day is fixed. Trade the plan, not the mood."); } }
@@ -86,8 +89,8 @@ export default function Today() {
 
       <div className="card space-y-3">
         <h3 className="font-medium">2. Daily bias</h3>
-        <p className="text-xs text-muted">Pick a direction per pair from the higher timeframe. Once locked it cannot be changed today. Add or remove pairs in Settings.</p>
-        {pairs.map((p) => (
+        <p className="text-xs text-muted">Pick a direction per pair from the higher timeframe. Once locked it cannot be changed today. Search below to add any other symbol for today, or change your standing list in Settings.</p>
+        {allPairs.map((p) => (
           <div key={p} className="grid grid-cols-[110px_auto_1fr] items-center gap-3">
             <span className="font-medium text-sm">{p}</span>
             <div className="flex gap-1">
@@ -99,6 +102,7 @@ export default function Today() {
             <input disabled={plan.locked} className="input !py-1 text-sm" placeholder="Why? (e.g. Daily FVG, swept PDL)" value={plan.bias[p]?.note || ""} onChange={(e) => update({ bias: { ...plan.bias, [p]: { ...plan.bias[p], note: e.target.value } } })} />
           </div>
         ))}
+        {!plan.locked && <div className="mt-3"><PairPicker buttonLabel="Add" exclude={allPairs} onPick={(sym) => setAdded((a) => [...a, sym])} placeholder="Add another symbol to today's bias..." /></div>}
       </div>
 
       <div className="card space-y-2">

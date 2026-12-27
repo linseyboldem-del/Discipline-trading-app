@@ -39,6 +39,8 @@ function formatSignalMessage(sig) {
     p.tp1 ? `TP1: ${p.tp1.price} (1R)` : null,
     p.tp2 ? `TP2: ${p.tp2.price} (${p.tp2.rr}R · ${esc(p.tp2.basis)})` : null,
     p.tp3 ? `TP3: ${p.tp3.price} (${p.tp3.rr}R · ${esc(p.tp3.basis)})` : null,
+    sig.aiTag ? `*${esc(sig.aiTag)}*` : null,
+    sig.newsRisk ? `⚠ News risk: ${esc(sig.newsRisk.currency)} ${esc(sig.newsRisk.title)} within 60 min — consider waiting.` : null,
     "",
     `Why: ${esc((sig.confluences || []).slice(0, 5).join(" · "))}`,
     `Session: ${esc(sig.session)} · HTF: ${esc(sig.htfBias)}`,

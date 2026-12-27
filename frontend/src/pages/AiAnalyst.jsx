@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
+import PairPicker from "../components/PairPicker";
 import { Bot, Sparkles, ArrowUpCircle, ArrowDownCircle, MinusCircle, CandlestickChart, ChevronDown } from "lucide-react";
 
 const num = (v) => (v == null || v === "" || isNaN(v) ? "—" : String(Number(Number(v).toPrecision(7))));
@@ -12,6 +13,7 @@ const STATUS = {
 export default function AiAnalyst() {
   const [status, setStatus] = useState(null);
   const [pair, setPair] = useState("");
+  const [extra, setExtra] = useState([]);
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -56,8 +58,12 @@ export default function AiAnalyst() {
         <div>
           <p className="text-xs text-muted mb-1">Pair</p>
           <select className="input" value={pair} onChange={(e) => setPair(e.target.value)}>
-            {(status?.pairs || []).map((p) => <option key={p} value={p}>{p}</option>)}
+            {[...(status?.pairs || []), ...extra.filter((p) => !(status?.pairs || []).includes(p))].map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
+        </div>
+        <div className="min-w-[260px] flex-1 max-w-sm">
+          <p className="text-xs text-muted mb-1">Or analyse any other symbol</p>
+          <PairPicker buttonLabel="Use" exclude={[]} placeholder="Search: silver, oil, USDCAD..." onPick={(s) => { setExtra((e) => (e.includes(s) ? e : [...e, s])); setPair(s); }} />
         </div>
         <button onClick={run} disabled={busy || !status?.configured || !pair} className="btn-primary flex items-center gap-2">
           <Sparkles size={16} className={busy ? "animate-pulse" : ""} /> {busy ? "The AI is reading the chart…" : "Analyse now"}

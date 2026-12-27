@@ -97,7 +97,7 @@ async function scanPairs(db) {
     const { data } = await db.from("scanner_config").select("pairs");
     const set = new Set();
     for (const r of data || []) for (const p of r.pairs || []) if (typeof p === "string" && /^[A-Za-z0-9._#&-]{2,24}$/.test(p)) set.add(p);
-    scanCache = { at: Date.now(), pairs: [...set].slice(0, 30) };
+    scanCache = { at: Date.now(), pairs: [...set].slice(0, 40) };
   } catch { scanCache = { at: Date.now(), pairs: scanCache.pairs }; }
   return scanCache.pairs;
 }

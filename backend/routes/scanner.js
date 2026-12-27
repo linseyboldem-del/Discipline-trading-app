@@ -37,7 +37,7 @@ router.get("/signals", async (req, res) => {
 router.get("/stats", async (req, res) => {
   const { data, error } = await supabaseAdmin.from("signals").select("grade, direction, pair, reasoning, created_at").eq("user_id", req.user.id).order("created_at", { ascending: false }).limit(500);
   if (error) return res.status(500).json({ error: error.message });
-  const by = {}; const add = (k, r, win) => { const b = (by[k] ||= { signals: 0, closed: 0, wins: 0, losses: 0, totalR: 0, pending: 0, active: 0 }); b.signals++; if (r === "pending") b.pending++; else if (r === "active") b.active++; };
+  const bySession = {}, byPair = {}; const by = {}; const add = (k, r, win) => { const b = (by[k] ||= { signals: 0, closed: 0, wins: 0, losses: 0, totalR: 0, pending: 0, active: 0 }); b.signals++; if (r === "pending") b.pending++; else if (r === "active") b.active++; };
   for (const s of data) {
     const lc = s.reasoning?.lifecycle; if (!lc) continue;
     for (const k of ["ALL", s.grade]) {
@@ -45,7 +45,13 @@ router.get("/stats", async (req, res) => {
       if (lc.resultR != null && !["pending", "active", "expired", "invalidated"].includes(lc.state)) { const b = by[k]; b.closed++; b.totalR += lc.resultR; if (lc.resultR > 0.05) b.wins++; else if (lc.resultR < -0.05) b.losses++; }
     }
   }
-  for (const b of Object.values(by)) { b.totalR = Number(b.totalR.toFixed(2)); b.avgR = b.closed ? Number((b.totalR / b.closed).toFixed(2)) : null; b.winRate = b.wins + b.losses ? Number(((b.wins / (b.wins + b.losses)) * 100).toFixed(0)) : null; }
+  for (const s of data) {
+    const lc = s.reasoning?.lifecycle; if (!lc || lc.resultR == null || ["pending", "active", "expired", "invalidated"].includes(lc.state)) continue;
+    for (const [map, key] of [[bySession, s.reasoning?.session?.name || "other"], [byPair, s.pair]]) { const b = (map[key] ||= { closed: 0, totalR: 0, wins: 0 }); b.closed++; b.totalR += lc.resultR; if (lc.resultR > 0.05) b.wins++; }
+  }
+  const fin = (m) => Object.fromEntries(Object.entries(m).map(([k, b]) => [k, { closed: b.closed, winRate: Number(((b.wins / b.closed) * 100).toFixed(0)), avgR: Number((b.totalR / b.closed).toFixed(2)), totalR: Number(b.totalR.toFixed(2)) }]));
+  by.bySession = fin(bySession); by.byPair = fin(byPair);
+  for (const b of Object.values(by).filter((x) => x && x.signals != null)) { b.totalR = Number(b.totalR.toFixed(2)); b.avgR = b.closed ? Number((b.totalR / b.closed).toFixed(2)) : null; b.winRate = b.wins + b.losses ? Number(((b.wins / (b.wins + b.losses)) * 100).toFixed(0)) : null; }
   res.json(by);
 });
 

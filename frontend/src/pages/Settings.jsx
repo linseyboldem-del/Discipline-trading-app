@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
+import PairPicker from "../components/PairPicker";
+import { useCatalog, resolveSymbol } from "../lib/useCatalog";
 
 const defaultRules = {
   max_risk_percent: 1.0,
@@ -30,7 +32,7 @@ export default function Settings() {
   const [scannerExists, setScannerExists] = useState(false);
   const [scannerSaved, setScannerSaved] = useState(false);
   const [scannerError, setScannerError] = useState("");
-  const [newPair, setNewPair] = useState("");
+  const { instruments, ready: catReady } = useCatalog();
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -105,12 +107,19 @@ export default function Settings() {
     setScanner("pairs", has ? scannerConfig.pairs.filter((x) => x !== p) : [...scannerConfig.pairs, p]);
   }
 
-  function addPair() {
-    const sym = newPair.trim();
-    if (!sym) return;
-    if (!scannerConfig.pairs.includes(sym)) setScanner("pairs", [...scannerConfig.pairs, sym]);
-    setNewPair("");
+  function addPair(sym) {
+    if (sym && !scannerConfig.pairs.includes(sym)) setScanner("pairs", [...scannerConfig.pairs, sym]);
   }
+  // symbols saved earlier that your broker does not have (e.g. XAUUSD on XM is called GOLD)
+  const known = new Set(instruments.map((i) => i.symbol));
+  const isBad = (p) => catReady && !known.has(p);
+  const fixes = scannerConfig.pairs.map((p) => [p, isBad(p) ? resolveSymbol(p, instruments) : null]).filter(([, to]) => to);
+  function fixNames() {
+    const map = Object.fromEntries(fixes);
+    const next = []; for (const p of scannerConfig.pairs) { const t = map[p] || p; if (!next.includes(t)) next.push(t); }
+    setScanner("pairs", next);
+  }
+  function dropUnknown() { setScanner("pairs", scannerConfig.pairs.filter((p) => !isBad(p))); }
 
   function toggleTimeframe(tf) {
     const has = scannerConfig.timeframes.includes(tf);
@@ -254,24 +263,24 @@ export default function Settings() {
           <label className="label">Pairs to scan</label>
           <div className="flex flex-wrap gap-2 mb-2">
             {scannerConfig.pairs.map((p) => (
-              <span key={p} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-line text-sm">
-                {p}
+              <span key={p} title={isBad(p) ? "Your broker has no symbol with this name" : ""} className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-sm ${isBad(p) ? "border-bad text-bad" : "border-line"}`}>
+                {p}{isBad(p) ? " ⚠" : ""}
                 <button type="button" title="Remove" className="text-muted hover:text-bad" onClick={() => togglePair(p)}>×</button>
               </span>
             ))}
           </div>
-          <div className="flex gap-2">
-            <input
-              className="input"
-              placeholder="Add a symbol exactly as MT5 names it, e.g. XAGUSD, US100, USDCAD"
-              value={newPair}
-              onChange={(e) => setNewPair(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addPair(); } }}
-            />
-            <button type="button" className="btn-secondary" onClick={addPair}>Add</button>
-          </div>
+          {(fixes.length > 0 || scannerConfig.pairs.some(isBad)) && (
+            <div className="mb-3 p-3 rounded-lg border border-bad text-sm">
+              <p className="text-bad">Some pairs do not exist on your broker, so the bridge cannot stream them: {scannerConfig.pairs.filter(isBad).join(", ")}.</p>
+              <div className="flex gap-2 mt-2">
+                {fixes.length > 0 && <button type="button" className="btn-secondary" onClick={fixNames}>Fix names ({fixes.map(([a, b]) => `${a} → ${b}`).join(", ")})</button>}
+                <button type="button" className="btn-secondary" onClick={dropUnknown}>Remove unknown</button>
+              </div>
+            </div>
+          )}
+          <PairPicker onPick={addPair} exclude={scannerConfig.pairs} />
           <p className="text-xs text-muted mt-1">
-            Tip: open the Terminal's symbol search to see every exact name your broker offers. The bridge picks up changes here automatically within a minute.
+            Search your broker's whole list and add any symbol (up to 40). Remember to press Save. The bridge starts streaming new pairs within a minute and backfills their history.
           </p>
         </div>
 
