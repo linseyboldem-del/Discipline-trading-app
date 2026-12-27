@@ -101,6 +101,7 @@ async function analyzeWithClaude(userId, pair, candlesByTf, { trigger = "manual"
   try {
     const out = await llm.complete({ system: SYSTEM, user: ctx.text, maxTokens: 1200 });
     usage = { input_tokens: out.usage?.input, output_tokens: out.usage?.output };
+    row.model = out.model;
     j = parseJson(out.text);
   } catch (e) {
     await supabaseAdmin.from("ai_analyses").insert({ ...row, verdict: "none", status: "error", reject_reason: String(e.message || e).slice(0, 300) });

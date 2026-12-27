@@ -1,23 +1,15 @@
 const express = require("express");
-const Anthropic = require("@anthropic-ai/sdk");
+const llm = require("../lib/llm");
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 
 const router = express.Router();
 
-// Created on-demand rather than at module load, so a missing key just
-// disables this one feature instead of crashing the whole server on boot.
-function getAnthropicClient() {
-  if (!process.env.ANTHROPIC_API_KEY) return null;
-  return new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-}
-
 // POST /api/coach/analyze
 // body: { limit?: number }  -- how many recent trades to analyze, default 20
 router.post("/analyze", async (req, res) => {
-  const anthropic = getAnthropicClient();
-  if (!anthropic) {
+  if (!llm.available()) {
     return res.status(400).json({
-      error: "AI Coach isn't configured yet. Add ANTHROPIC_API_KEY in Render's environment variables to enable it.",
+      error: "AI Coach isn't configured yet. Add a free GROQ_API_KEY or GEMINI_API_KEY in Render's environment variables to enable it.",
     });
   }
 
@@ -81,17 +73,8 @@ Last ${trades.length} closed trades (most recent first):
 ${JSON.stringify(tradesForPrompt, null, 2)}`;
 
   try {
-    const message = await anthropic.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: 1200,
-      system: systemPrompt,
-      messages: [{ role: "user", content: userPrompt }],
-    });
-
-    const feedback = message.content
-      .filter((block) => block.type === "text")
-      .map((block) => block.text)
-      .join("\n");
+    const out = await llm.complete({ system: systemPrompt, user: userPrompt, maxTokens: 1200, json: false });
+    const feedback = out.text;
 
     await supabaseAdmin.from("coach_feedback").insert({
       user_id: userId,
@@ -101,8 +84,8 @@ ${JSON.stringify(tradesForPrompt, null, 2)}`;
 
     res.json({ feedback, tradesAnalyzed: trades.length });
   } catch (err) {
-    console.error("Anthropic API error:", err);
-    res.status(502).json({ error: "AI coach request failed. Try again shortly." });
+    console.error("AI coach error:", err);
+    res.status(502).json({ error: err.message || "AI coach request failed. Try again shortly." });
   }
 });
 
