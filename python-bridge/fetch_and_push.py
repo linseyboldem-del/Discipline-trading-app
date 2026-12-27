@@ -48,6 +48,9 @@ LIVE_CANDLES = 3         # every later pass
 MAX_STREAM = 60
 SELECT_RETRY_SECONDS = 30
 MAGIC = 770077
+MT5_PATH = os.getenv("MT5_PATH", "").strip().strip('"')               # full path to the terminal64.exe of the broker you want (e.g. XM)
+MT5_SERVER_CONTAINS = os.getenv("MT5_SERVER_CONTAINS", "").strip().lower()  # refuse any account whose server name lacks this text (e.g. "xm")
+MT5_LOGIN = os.getenv("MT5_LOGIN", "").strip()                          # optional: refuse any account number other than this
 ALLOW_LIVE = os.getenv("ALLOW_LIVE", "") == "1"   # second lock for real-money accounts
 RETCODE_OK = 10009
 
@@ -329,13 +332,27 @@ def main():
         loop_start = time.time()
         try:
             if not connected:
-                if not mt5.initialize():
+                ok = mt5.initialize(path=MT5_PATH) if MT5_PATH else mt5.initialize()
+                if not ok:
                     print("MT5 initialize() failed:", mt5.last_error(), "- is MetaTrader 5 open? Retrying in 10s")
+                    if MT5_PATH:
+                        print(f"  (using MT5_PATH = {MT5_PATH})")
                     time.sleep(10)
+                    continue
+                ai = mt5.account_info()
+                srv = (getattr(ai, "server", "") or "") if ai else ""
+                lg = str(getattr(ai, "login", "")) if ai else ""
+                wrong = (MT5_SERVER_CONTAINS and MT5_SERVER_CONTAINS not in srv.lower()) or (MT5_LOGIN and MT5_LOGIN != lg)
+                if wrong:
+                    print(f"WRONG ACCOUNT: MT5 is logged into {lg} on '{srv}', but you asked for "
+                          f"{'server containing ' + repr(MT5_SERVER_CONTAINS) if MT5_SERVER_CONTAINS else ''}{' login ' + MT5_LOGIN if MT5_LOGIN else ''}.")
+                    print("  Nothing will be streamed. Set MT5_PATH in python-bridge/.env to your XM terminal64.exe, or log into XM in that terminal. Retrying in 15s")
+                    mt5.shutdown()
+                    time.sleep(15)
                     continue
                 selected.clear()
                 connected = True
-                print("Connected to MT5.")
+                print(f"Connected to MT5: account {lg} on {srv}.")
 
             core = list(dict.fromkeys(PAIRS + want.get("scanPairs", [])))
             symbols = list(dict.fromkeys(core + [s for s in want.get("symbols", [])]))[:MAX_STREAM]
