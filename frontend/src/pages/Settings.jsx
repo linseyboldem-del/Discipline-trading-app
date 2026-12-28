@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import PairPicker from "../components/PairPicker";
+import RecommendedPairs from "../components/RecommendedPairs";
 import { useCatalog, resolveSymbol } from "../lib/useCatalog";
 
 const defaultRules = {
@@ -33,6 +34,8 @@ export default function Settings() {
   const [scannerSaved, setScannerSaved] = useState(false);
   const [scannerError, setScannerError] = useState("");
   const { instruments, ready: catReady } = useCatalog();
+  const [edgeData, setEdgeData] = useState({});
+  const [entryMsg, setEntryMsg] = useState("");
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -64,9 +67,23 @@ export default function Settings() {
         setScannerExists(true);
       }
 
+      try {
+        const { data: ed } = await supabase.from("edge_settings").select("data").eq("user_id", user.id).maybeSingle();
+        if (ed?.data) setEdgeData(ed.data);
+      } catch { /* table not created yet */ }
+
       setLoading(false);
     })();
   }, []);
+
+  // Where inside the FVG/order-block zone the limit order sits. Stored with the other trading settings and read by the scanner.
+  async function saveEntryFrac(v) {
+    const next = { ...edgeData, entry_frac: v };
+    setEdgeData(next); setEntryMsg("");
+    const { data: { user } } = await supabase.auth.getUser();
+    const { error } = await supabase.from("edge_settings").upsert({ user_id: user.id, data: next, updated_at: new Date().toISOString() });
+    setEntryMsg(error ? (error.message.includes("edge_settings") ? "Run schema_edge.sql in Supabase first." : error.message) : "Saved. New signals use this from the next scan; signals already created keep their entry.");
+  }
 
   function set(field, value) {
     setRules((r) => ({ ...r, [field]: value }));
@@ -282,6 +299,23 @@ export default function Settings() {
           <p className="text-xs text-muted mt-1">
             Search your broker's whole list and add any symbol (up to 40). Remember to press Save. The bridge starts streaming new pairs within a minute and backfills their history.
           </p>
+          <details className="mt-3" open={scannerConfig.pairs.length < 10}>
+            <summary className="cursor-pointer text-sm text-gold">Recommended pairs for more entry opportunities</summary>
+            <div className="mt-3"><RecommendedPairs current={scannerConfig.pairs} onAdd={(syms) => setScanner("pairs", [...scannerConfig.pairs, ...syms])} /></div>
+          </details>
+        </div>
+
+        <div>
+          <label className="label">Entry placement</label>
+          <select className="input max-w-xs" value={[0, 0.25, 0.5].includes(Number(edgeData.entry_frac)) && edgeData.entry_frac != null ? Number(edgeData.entry_frac) : 0.5} onChange={(e) => saveEntryFrac(Number(e.target.value))}>
+            <option value={0.5}>Middle of the zone (default)</option>
+            <option value={0.25}>Quarter into the zone</option>
+            <option value={0}>Edge of the zone (fills most often)</option>
+          </select>
+          <p className="text-xs text-muted mt-1">
+            Where the limit order sits inside the FVG / order block. Price often taps only the near edge and then runs to the target, so a middle entry never fills. The edge fills more often but risks a little more per trade for the same targets. Use Backtest → Compare entry placements to see which one pays best on your pairs.
+          </p>
+          {entryMsg && <p className="text-xs text-good mt-1">{entryMsg}</p>}
         </div>
 
         <div>

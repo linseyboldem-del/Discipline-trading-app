@@ -27,15 +27,28 @@ export default function Backtest() {
   const [minGrade, setMinGrade] = useState("C");
   const [step, setStep] = useState(4);
   const [costAtr, setCostAtr] = useState(0.06);
+  const [entryFrac, setEntryFrac] = useState(0.5);
+  const [cmp, setCmp] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [r, setR] = useState(null);
   useEffect(() => { api.aiStatus().then((s) => { setPairs(s.pairs || []); setPair((p) => p || s.pairs?.[0] || ""); }).catch(() => {}); }, []);
 
+  async function compare() {
+    if (!pair) return;
+    setBusy(true); setErr(""); setR(null);
+    const opts = [[0, "Zone edge"], [0.25, "Quarter in"], [0.5, "Middle"]];
+    setCmp(opts.map(([frac, label]) => ({ frac, label, r: null })));
+    for (const [frac, label] of opts) {
+      try { const r = await api.backtest(pair, step, minGrade, costAtr, frac); setCmp((c) => c.map((x) => (x.frac === frac ? { ...x, r } : x))); }
+      catch (e) { setCmp((c) => c.map((x) => (x.frac === frac ? { ...x, err: e.message } : x))); }
+    }
+    setBusy(false);
+  }
   async function run() {
     if (!pair) return;
     setBusy(true); setErr(""); setR(null);
-    try { setR(await api.backtest(pair, step, minGrade, costAtr)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try { setCmp(null); setR(await api.backtest(pair, step, minGrade, costAtr, entryFrac)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   }
   const o = r?.overall;
   return (
@@ -58,8 +71,29 @@ export default function Backtest() {
           <select className="input" value={step} onChange={(e) => setStep(Number(e.target.value))}><option value={1}>Every candle (slow)</option><option value={4}>Every hour (default)</option><option value={8}>Every 2 hours (fast)</option></select></div>
         <div><p className="text-xs text-muted mb-1">Trading costs</p>
           <select className="input" value={costAtr} onChange={(e) => setCostAtr(Number(e.target.value))}><option value={0.03}>Tight (0.03 ATR)</option><option value={0.06}>Typical (0.06 ATR)</option><option value={0.12}>Wide (0.12 ATR)</option><option value={0}>None (unrealistic)</option></select></div>
+        <div><p className="text-xs text-muted mb-1">Entry placement</p>
+          <select className="input" value={entryFrac} onChange={(e) => setEntryFrac(Number(e.target.value))}><option value={0}>Zone edge (fills most)</option><option value={0.25}>Quarter into the zone</option><option value={0.5}>Middle of the zone (default)</option></select></div>
         <button onClick={run} disabled={busy || !pair} className="btn-primary flex items-center gap-2"><Play size={15} /> {busy ? "Replaying history…" : "Run backtest"}</button>
+        <button onClick={compare} disabled={busy || !pair} className="btn-secondary" title="Runs the same history three times, once per entry placement">Compare entry placements</button>
       </div>
+      {cmp && (
+        <div className="card text-sm">
+          <p className="text-xs text-muted uppercase mb-2">Where to place the limit order inside the zone ({pair})</p>
+          <table className="w-full text-left">
+            <thead className="text-xs text-muted"><tr><th className="py-1">Placement</th><th>Setups</th><th>Filled</th><th>Fill rate</th><th>Ran to 1R without us</th><th>Avg R / trade</th><th>Total R</th><th>Likely avg R (95%)</th></tr></thead>
+            <tbody>{cmp.map((x) => (
+              <tr key={x.frac} className="border-t border-line">
+                <td className="py-1 font-medium">{x.label}</td>
+                {x.err ? <td colSpan={7} className="text-bad">{x.err}</td> : x.r ? (<>
+                  <td>{x.r.overall.signals}</td><td>{x.r.overall.filled}</td><td>{x.r.overall.fillRate ?? "—"}%</td><td>{x.r.overall.missed}</td>
+                  <td className={tone(x.r.overall.avgR)}>{f(x.r.overall.avgR, 2)}</td><td className={tone(x.r.overall.totalR)}>{f(x.r.overall.totalR)}</td>
+                  <td>{x.r.overall.avgRCI ? `${x.r.overall.avgRCI[0]} to ${x.r.overall.avgRCI[1]}` : "—"}</td></>) : <td colSpan={7} className="text-muted">Running…</td>}
+              </tr>))}
+            </tbody>
+          </table>
+          <p className="text-xs text-muted mt-2">Closer to the edge fills more often but risks more per trade for the same targets. Pick the placement with the best <b>Total R</b> whose range stays above zero, not just the highest fill rate. Small samples (under 30 trades) are a hint, not proof.</p>
+        </div>
+      )}
 
       {err && <p className="text-bad text-sm">{err}</p>}
       {r && (
@@ -71,6 +105,12 @@ export default function Backtest() {
               <p className="text-muted">{r.verdict.text}</p>
             </div>
           )}
+          <div className="card text-sm flex flex-wrap items-center gap-x-6 gap-y-1">
+            <span><b>{o.signals}</b> setups found</span>
+            <span><b>{o.filled}</b> filled ({o.fillRate ?? "—"}%)</span>
+            <span className={o.missed > 0 ? "text-warn" : ""}><b>{o.missed ?? 0}</b> ran to 1R without ever coming back to the entry</span>
+            <span className="text-muted">Entry placement: {r.entryFrac === 0 ? "zone edge" : r.entryFrac === 0.25 ? "quarter into the zone" : "middle of the zone"}</span>
+          </div>
           <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
             <Stat k="Trades filled" v={o.filled} />
             <Stat k="Win rate" v={o.winRate == null ? "—" : `${o.winRate}%`} />

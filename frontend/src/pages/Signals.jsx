@@ -12,7 +12,7 @@ const STATE_LABEL = {
   pending: ["Pending — wait for price to reach the entry", "border-warn text-warn"], active: ["Entry filled — trade running", "border-good text-good"],
   tp1: ["TP1 hit", "border-good text-good"], tp2: ["TP2 hit", "border-good text-good"], tp3: ["All targets hit", "border-good text-good"],
   tp1_stopped: ["TP1 hit, then stopped at breakeven", "border-line text-muted"], tp2_stopped: ["TP2 hit, then stopped", "border-good text-good"],
-  sl: ["Stopped out", "border-bad text-bad"], expired: ["Expired — never filled", "border-line text-muted"], invalidated: ["Invalidated before fill", "border-line text-muted"], time_exit: ["Closed on time limit", "border-line text-muted"],
+  sl: ["Stopped out", "border-bad text-bad"], expired: ["Expired — never filled", "border-line text-muted"], invalidated: ["Invalidated before fill", "border-line text-muted"], missed: ["Missed — price ran to 1R without coming back to the entry", "border-warn text-warn"], time_exit: ["Closed on time limit", "border-line text-muted"],
 };
 const GRADE_STYLES = {
   A: "border-good text-good",
@@ -177,7 +177,7 @@ export default function Signals() {
 
                 {r.lifecycle?.state && STATE_LABEL[r.lifecycle.state] && (
                   <p className={`mt-3 inline-block text-xs px-2 py-1 rounded border ${STATE_LABEL[r.lifecycle.state][1]}`}>
-                    {STATE_LABEL[r.lifecycle.state][0]}{r.lifecycle.resultR != null && !["pending", "active"].includes(r.lifecycle.state) ? ` · ${r.lifecycle.resultR > 0 ? "+" : ""}${r.lifecycle.resultR}R` : ""}
+                    {STATE_LABEL[r.lifecycle.state][0]}{r.lifecycle.resultR != null && !["pending", "active", "expired", "invalidated", "missed"].includes(r.lifecycle.state) ? ` · ${r.lifecycle.resultR > 0 ? "+" : ""}${r.lifecycle.resultR}R` : ""}
                   </p>
                 )}
                 {(r.ai || r.newsRisk) && (

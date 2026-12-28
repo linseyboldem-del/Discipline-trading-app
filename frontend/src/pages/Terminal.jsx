@@ -193,7 +193,7 @@ export default function Terminal() {
   const pairPositions = useMemo(() => [...open, ...pending].filter((p) => p.pair === pair), [open, pending, pair]);
   // Only show a signal that is still tradeable: newest first, from the current engine (it has a plan), still waiting or live, with reward at least equal to risk.
   // every recent signal from the current engine for this pair (history stays visible as markers on the candles)
-  const pairSignals = useMemo(() => signals.filter((s) => s.pair === pair && s.reasoning?.plan && !["invalidated"].includes(s.reasoning?.lifecycle?.state)).slice(0, 12), [signals, pair]);
+  const pairSignals = useMemo(() => signals.filter((s) => s.pair === pair && s.reasoning?.plan && !["invalidated", "missed"].includes(s.reasoning?.lifecycle?.state)).slice(0, 12), [signals, pair]);
   const signal = useMemo(() => {
     const ok = (s) => {
       if (s.pair !== pair || s.status !== "new") return false;

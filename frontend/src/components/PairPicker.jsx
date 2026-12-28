@@ -31,7 +31,7 @@ export default function PairPicker({ onPick, exclude = [], placeholder = "Search
       <div className="flex gap-2">
         <div className="relative flex-1">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-          <input className="input pl-8 w-full" value={q} placeholder={ready ? placeholder : "Loading your broker's symbols (start the bridge)..."}
+          <input className="input w-full" style={{ paddingLeft: 32 }} value={q} placeholder={ready ? placeholder : "Loading your broker's symbols (start the bridge)..."}
             onChange={(e) => { setQ(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } if (e.key === "Escape") setOpen(false); }} />
         </div>

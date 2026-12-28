@@ -108,7 +108,9 @@ function buildSetups(ctx, dir) {
       if (fvg && ob && fvg.lo <= ob.hi && ob.lo <= fvg.hi && Math.min(fvg.hi, ob.hi) - Math.max(fvg.lo, ob.lo) >= A * 0.1) { zone = { lo: Math.max(fvg.lo, ob.lo), hi: Math.min(fvg.hi, ob.hi), type: "FVG + OB overlap" }; unicorn = true; }
       else if (fvg) zone = { lo: fvg.lo, hi: fvg.hi, type: "Fair Value Gap" }; else zone = { lo: ob.lo, hi: ob.hi, type: "Order Block" };
       if (zone.hi - zone.lo > A * 2.5) zone = dir === -1 ? { ...zone, hi: zone.lo + A * 2.5 } : { ...zone, lo: zone.hi - A * 2.5 }; // oversized zone: keep the part nearest price
-      const entry = (zone.lo + zone.hi) / 2;
+      // entry placement: 0 = nearest edge of the zone (fills most often), 0.25, 0.5 = middle (default), 1 = far edge
+      const fr = Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
+      const entry = dir === -1 ? zone.lo + fr * (zone.hi - zone.lo) : zone.hi - fr * (zone.hi - zone.lo);
       // plan levels
       const buf = Math.max(A * o.slBuf, 0), slRaw = dir === -1 ? Math.max(extPx, zone.hi) + buf : Math.min(extPx, zone.lo) - buf;
       let risk = Math.abs(slRaw - entry), sl = slRaw;
@@ -116,10 +118,10 @@ function buildSetups(ctx, dir) {
       if (risk > A * o.maxRisk) { res.push({ rejected: `stop too wide (${(risk / A).toFixed(1)} ATR)` }); continue; }
       if (entry === c[last].close) continue;
       // has price already been through the plan since the MSS?
-      let fillIdx = -1, dead = null;
+      let fillIdx = -1, dead = null; const fb = A * 0.03; // a limit order only counts as filled when price trades slightly THROUGH it
       for (let q = m + 1; q <= last; q++) {
         const hitSL = dir === -1 ? c[q].high >= sl : c[q].low <= sl;
-        if (fillIdx < 0) { if (hitSL) { dead = "stop level hit before the entry filled"; break; } if (dir === -1 ? c[q].close > zone.hi + A * 0.05 : c[q].close < zone.lo - A * 0.05) { dead = "closed through the zone before filling"; break; } if (dir === -1 ? c[q].high >= entry : c[q].low <= entry) fillIdx = q; }
+        if (fillIdx < 0) { if (hitSL) { dead = "stop level hit before the entry filled"; break; } if (dir === -1 ? c[q].close > zone.hi + A * 0.05 : c[q].close < zone.lo - A * 0.05) { dead = "closed through the zone before filling"; break; } if (dir === -1 ? c[q].high >= entry + fb : c[q].low <= entry - fb) fillIdx = q; else if (dir === -1 ? c[q].low <= entry - risk : c[q].high >= entry + risk) { dead = "price already ran to 1R without coming back to the entry (missed move)"; break; } }
         if (fillIdx >= 0) { if (hitSL) { dead = "stopped out after the fill"; break; } if (dir === -1 ? c[q].low <= entry - risk : c[q].high >= entry + risk) { dead = "TP1 already reached — setup used"; break; } }
       }
       if (dead) { res.push({ rejected: dead }); continue; }
@@ -183,8 +185,9 @@ function staleReason(c, tfSec, now) {
   return ageMin > limit ? `Market looks closed or data is not live (newest candle is ${ageMin >= 120 ? Math.round(ageMin / 60) + " h" : Math.round(ageMin) + " min"} old)` : null;
 }
 
+const fr_of = (o) => Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
 function analyze(pair, tf, opts = {}) {
-  const o = { sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, ...opts };
+  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, ...opts };
   const entryKey = tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey];
   if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
@@ -212,7 +215,7 @@ function analyze(pair, tf, opts = {}) {
   const { s, tg, g } = best, dirTxt = s.dir === 1 ? "bullish" : "bearish", rr2 = Math.abs(tg.tp2.price - s.entry) / s.risk;
   const f = (x) => Number(x.toFixed(5)), planTp = (t) => (t ? { price: tidy(t.price), rr: Number(t.rr.toFixed(2)), basis: t.kind } : null);
   const plan = {
-    entryType: "limit", entryPrice: tidy(s.entry), zone: [tidy(s.zone.lo), tidy(s.zone.hi)], zoneType: s.zone.type, stopLoss: tidy(s.sl), riskATR: Number((s.risk / atr[n - 1]).toFixed(2)),
+    entryType: "limit", entryPrice: tidy(s.entry), fillBuf: tidy(atr[n - 1] * 0.03), entryFrac: fr_of(o), zone: [tidy(s.zone.lo), tidy(s.zone.hi)], zoneType: s.zone.type, stopLoss: tidy(s.sl), riskATR: Number((s.risk / atr[n - 1]).toFixed(2)),
     tp1: planTp(tg.tp1), tp2: planTp(tg.tp2), tp3: planTp(tg.tp3), management: tg.tp3 ? "TP1: close 1/3 and move SL to entry · TP2: close 1/3 and move SL to TP1 · TP3: close the runner" : "TP1: close 1/2 and move SL to entry · TP2: close the rest", validBars: o.validBars,
   };
   const lastT = tms(c[n - 1].time);

@@ -55,12 +55,17 @@ async function notifyFill(config, sig, plan) {
   await sendTelegramMessage(config.telegram_chat_id, formatFillMessage(sig, plan));
 }
 
+// "Entry placement" lives in the user's edge_settings JSON (Settings → Scanner): 0 = nearest zone edge, 0.25, 0.5 = middle
+async function userEntryFrac(userId) {
+  try { const r = await supabaseAdmin.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); const v = Number(r?.data?.data?.entry_frac); return r?.data?.data?.entry_frac != null && [0, 0.25, 0.5].includes(v) ? v : undefined; } catch { return undefined; }
+}
+
 async function runScanForUser(userId) {
   const { data: config, error: configErr } = await supabaseAdmin.from("scanner_config").select("*").eq("user_id", userId).maybeSingle();
   if (configErr) throw new Error(configErr.message);
   if (!config) throw new Error("No scanner_config found for this user. Set it up in Settings first.");
 
-  const results = [];
+  const results = []; const entryFrac = await userEntryFrac(userId);
   for (const pair of config.pairs) {
     const candlesByTimeframe = {};
     for (const tf of config.timeframes) candlesByTimeframe[tf] = await loadCandles(pair, tf, tf === "M15" || tf === "H1" || tf === "M5" ? 450 : tf === "H4" ? 160 : 70);
@@ -68,7 +73,7 @@ async function runScanForUser(userId) {
 
     try { await trackOutcomes(userId, pair, entryCandles, config); } catch (e) { console.error(`[scanner] outcome tracking failed for ${pair}:`, e.message); }
 
-    const result = analyzePair(pair, candlesByTimeframe, {});
+    const result = analyzePair(pair, candlesByTimeframe, entryFrac != null ? { entryFrac } : {});
     results.push(result);
 
     if (result.skipped) {
@@ -123,4 +128,4 @@ async function runScanForUser(userId) {
 const lastScans = new Map();
 const getLastScan = (userId) => lastScans.get(userId) || null;
 
-module.exports = { runScanForUser, loadCandles, getLastScan };
+module.exports = { runScanForUser, loadCandles, getLastScan, userEntryFrac };

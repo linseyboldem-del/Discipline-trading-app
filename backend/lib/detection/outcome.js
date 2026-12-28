@@ -1,10 +1,11 @@
 // Replays a stored plan against the candles that came AFTER it was created, so every signal gets a verdict:
-//   pending → filled → tp1 / tp2 / tp3 / sl / be  (or expired / invalidated before it ever filled)
+//   pending → filled → tp1 / tp2 / tp3 / sl / be  (or expired / invalidated / missed before it ever filled)
 // Same conservative rules as the Pine scripts: if a candle touches both the stop and a target, the stop counts first.
 const tms = (t) => (typeof t === "number" ? (t < 1e12 ? t * 1000 : t) : Date.parse(t));
 
 function evaluatePlan({ direction, plan, mssTime, candles, maxFillBars = 32, maxHoldBars = 80, prefilled = false }) {
   const dir = direction === "long" || direction === "bullish" ? 1 : -1, E = plan.entryPrice, SL0 = plan.stopLoss, risk = Math.abs(E - SL0);
+  const fb = Number(plan.fillBuf) > 0 ? Number(plan.fillBuf) : 0; // limit orders fill only when price trades slightly through the level
   const tp = [plan.tp1?.price, plan.tp2?.price, plan.tp3?.price], goal = plan.tp3 ? 3 : 2;
   const after = candles.filter((c) => tms(c.time) > mssTime);
   let state = prefilled ? "filled" : "pending", fillAt = prefilled ? mssTime : null, stop = SL0, stage = 0, closedAt = null, i0 = -1, bars = 0;
@@ -15,7 +16,9 @@ function evaluatePlan({ direction, plan, mssTime, candles, maxFillBars = 32, max
     if (state === "pending") {
       bars++;
       if (hitSL(c) && !hitUp(c, E)) { return { state: "invalidated", reason: "stop level traded before the entry filled", closedAt: tms(c.time), resultR: 0 }; }
-      if (dir === 1 ? c.low <= E : c.high >= E) { state = "filled"; fillAt = tms(c.time); i0 = k; if (hitSL(c)) return { state: "sl", filledAt: fillAt, closedAt: fillAt, stage: 0, resultR: -1 }; continue; }
+      if (dir === 1 ? c.low <= E - fb : c.high >= E + fb) { state = "filled"; fillAt = tms(c.time); i0 = k; if (hitSL(c)) return { state: "sl", filledAt: fillAt, closedAt: fillAt, stage: 0, resultR: -1 }; continue; }
+      // price reached the first target without ever coming back to the entry: the move is gone, chasing it would be a different trade
+      if (hitUp(c, tp[0])) return { state: "missed", reason: "price ran to TP1 without retracing to the entry", closedAt: tms(c.time), resultR: 0 };
       if (bars >= maxFillBars) return { state: "expired", reason: "entry never filled in time", closedAt: tms(c.time), resultR: 0 };
       continue;
     }

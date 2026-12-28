@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import PairPicker from "../components/PairPicker";
+import AllPairsAnalysis from "../components/AllPairsAnalysis";
 import { Bot, Sparkles, ArrowUpCircle, ArrowDownCircle, MinusCircle, CandlestickChart, ChevronDown } from "lucide-react";
 
 const num = (v) => (v == null || v === "" || isNaN(v) ? "—" : String(Number(Number(v).toPrecision(7))));
@@ -19,6 +20,7 @@ export default function AiAnalyst() {
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [open, setOpen] = useState({});
+  const [tab, setTab] = useState("one");
   const navigate = useNavigate();
 
   async function load() { try { setRows(await api.aiAnalyses()); } catch (e) { setError(e.message); } }
@@ -54,6 +56,15 @@ export default function AiAnalyst() {
         </div>
       )}
 
+      <div className="flex gap-2 border-b border-line">
+        {[["one", "One pair"], ["all", "All watchlist pairs"]].map(([k, l]) => (
+          <button key={k} type="button" onClick={() => setTab(k)} className={`px-4 py-2 text-sm -mb-px border-b-2 ${tab === k ? "border-gold text-gold" : "border-transparent text-muted hover:text-body"}`}>{l}</button>
+        ))}
+      </div>
+
+      {tab === "all" && (status ? <AllPairsAnalysis status={status} onAnalysed={load} /> : <p className="text-muted text-sm">Loading…</p>)}
+
+      {tab === "one" && (<>
       <div className="card flex flex-wrap items-end gap-3">
         <div>
           <p className="text-xs text-muted mb-1">Pair</p>
@@ -128,6 +139,7 @@ export default function AiAnalyst() {
           );
         })}
       </div>
+      </>)}
     </div>
   );
 }
