@@ -500,7 +500,8 @@ export function ictSmc(bars, p) {
     if (L(i) > H(i - 2)) last.bullImb = i; if (H(i) < L(i - 2)) last.bearImb = i;
     const htfUp = b4(i) === 1, x4 = h4(i), xD = hD(i);
     const conf = (lvl) => [x4?.h, x4?.l, xD?.h, xD?.l].some((v) => v != null && Math.abs(lvl - v) < a * 0.5);
-    const score = (bull, h, l, disp, brk, isFvg) => parts(i, bull, h, l, disp, isFvg, htfUp, conf(h) || conf(l) ? 1 : 0).sum;
+    // total = displacement + imbalance + structure-break points + sweep + HTF + round number + HTF level (same 0-11 sum as the Pine f_key_score)
+    const score = (bull, h, l, disp, brk, isFvg) => parts(i, bull, h, l, disp, isFvg, htfUp, conf(h) || conf(l) ? 1 : 0).sum + brk;
     const pass = (s) => !p.kl || s >= p.klMin;
 
     // ── order blocks
@@ -635,7 +636,7 @@ export function ictSmc(bars, p) {
   const act = (arr, bull, max) => arr.filter((x) => x.bull === bull && x.end == null).slice(-max);
   const zone = (z, base, label) => out.zones.push({ t1: z.t1, t2: z.end != null ? bars[z.end].time : null, top: z.h, bottom: z.l, color: base, label });
   for (const bull of [true, false]) {
-    for (const o of act(obs, bull, capOb)) zone(o, bull ? "#22C55E" : "#EF4444", `${o.swing ? "OB" : "iOB"} ${grade(o.sc)} ${o.sc}`);
+    for (const o of act(obs, bull, capOb)) zone(o, o.swing ? (bull ? "#22C55E" : "#EF4444") : (bull ? "#3179F5" : "#F77C80"), `${o.swing ? "OB" : "iOB"} ${grade(o.sc)} ${o.sc}`);
     for (const f of act(fvgs, bull, p.fvgMax)) zone(f, bull ? "#10B981" : "#F43F5E", `${f.strong ? "FVG+" : "FVG"} ${grade(f.sc)} ${f.sc}`);
     for (const f of act(ifvgs, bull, p.ifvgMax)) zone(f, bull ? "#06B6D4" : "#F59E0B", `iFVG ${bull ? "▲" : "▼"}`);
   }
