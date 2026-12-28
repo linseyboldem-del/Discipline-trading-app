@@ -18,6 +18,7 @@ export default function IndicatorLayer({ chart, series, barsRef, slots, htfRef, 
   const dotsRef = useRef([]);
   const fillsRef = useRef([]);
   const bandsRef = useRef([]);
+  const offsetRef = useRef(null);
 
   useEffect(() => {
     const run = () => {
@@ -60,7 +61,12 @@ export default function IndicatorLayer({ chart, series, barsRef, slots, htfRef, 
     fillsRef.current = res.flatMap((r) => r.fills || []);
     bandsRef.current = res.flatMap((r) => r.vbands || []);
     // leave room on the right for projected paths
-    try { chart.timeScale().applyOptions({ rightOffset: res.some((r) => r.future) ? 55 : 8 }); } catch { /* ignore */ }
+    // Only touch rightOffset when it really changes. lightweight-charts snaps the view back to the newest candle on EVERY
+    // applyOptions({ rightOffset }), even with the same value, and this effect runs on each live tick, so dragging the chart bounced back.
+    try {
+      const want = res.some((r) => r.future) ? 55 : 8;
+      if (offsetRef.current !== want) { offsetRef.current = want; chart.timeScale().applyOptions({ rightOffset: want }); }
+    } catch { /* ignore */ }
   }, [res, chart, series]);
 
   useEffect(() => () => {
