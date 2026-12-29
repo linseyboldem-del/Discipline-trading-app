@@ -151,6 +151,26 @@ def post(session, path, payload, timeout=20):
     return r.json()
 
 
+NEWS_FEEDS = ["https://nfs.faireconomy.media/ff_calendar_thisweek.json", "https://nfs.faireconomy.media/ff_calendar_nextweek.json"]
+
+
+def push_news(session):
+    """Fetch the free economic-calendar feed from THIS PC (Render's shared IP gets rate-limited) and hand it to the backend."""
+    sent = 0
+    for url in NEWS_FEEDS:
+        try:
+            r = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; discipline-bridge)"})
+            if r.status_code != 200:
+                print(f"  ! calendar feed {url.rsplit('/', 1)[-1]} answered {r.status_code}")
+                continue
+            raw = r.json()
+            if isinstance(raw, list) and raw:
+                sent += post(session, "/api/terminal/ingest/news", {"raw": raw}, timeout=30).get("ingested", 0)
+        except Exception as e:
+            print(f"  ! calendar feed failed: {e}")
+    return sent
+
+
 def push_catalog(session, m):
     cat = collect_catalog(m)
     for i in range(0, len(cat), 250):
@@ -326,6 +346,7 @@ def main():
     backfilled = set()
     want = {"symbols": [], "candles": [], "needSpecs": [], "needCatalog": True}
     last_spec = last_candle = last_catalog = 0.0
+    last_news = -99999.0
     printed_ok = False
 
     while True:
@@ -413,6 +434,12 @@ def main():
                 n = push_catalog(session, mt5)
                 last_catalog = loop_start
                 print(f"Instrument catalog sent: {n} symbols.")
+
+            if loop_start - last_news >= 1800:
+                n = push_news(session)
+                if n:
+                    print(f"[{datetime.now():%H:%M:%S}] economic calendar pushed: {n} events")
+                last_news = loop_start
 
             if loop_start - last_candle >= CANDLE_SECONDS:
                 wanted = {(p, tf) for p in core for tf in TIMEFRAMES}

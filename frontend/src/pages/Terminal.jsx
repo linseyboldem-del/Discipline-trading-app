@@ -204,6 +204,8 @@ export default function Terminal() {
     };
     return signals.filter(ok).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0] || null;
   }, [signals, pair]);
+  // when no signal is still waiting, keep the levels of the newest finished one on the chart (dashed), so the entry line is never missing
+  const histSignal = useMemo(() => (signal ? null : [...pairSignals].sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0] || null), [signal, pairSignals]);
   const anyLive = Object.values(quotes).some((q) => q.state === "live");
   const anyTick = Object.values(quotes).some((q) => q.state !== "none");
 
@@ -296,7 +298,7 @@ export default function Terminal() {
           <div className="tm-chartarea">
             {view === "single" && <div className="tm-axisnote">Chart time = MT5 server time</div>}
             {view === "single" ? (
-              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} pairSignals={pairSignals} ai={aiPlans[pair] || null} draft={draft} interactive tools onUseInOrder={useInOrder} onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
+              <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} pairSignals={pairSignals} histSignal={histSignal} ai={aiPlans[pair] || null} draft={draft} interactive tools onUseInOrder={useInOrder} onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
             ) : (
               <div className="tm-grid">
                 {(favs || boot.defaultPairs).slice(0, 24).map((p) => {

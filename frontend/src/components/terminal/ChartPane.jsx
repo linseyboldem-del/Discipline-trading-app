@@ -18,7 +18,7 @@ const THEME = {
   up: "#26a69a", down: "#ef5350", buy: "#2f9e5b", sell: "#d9534f", pending: "#d6a53a", signal: "#6ea8fe",
 };
 
-export default function ChartPane({ pair, timeframe, quote, spec, positions = [], signal, pairSignals = [], ai = null, draft = null, interactive = false, compact = false, tools = false, onModify, onDraftMove, onAtr, onUseInOrder, onError }) {
+export default function ChartPane({ pair, timeframe, quote, spec, positions = [], signal, pairSignals = [], histSignal = null, ai = null, draft = null, interactive = false, compact = false, tools = false, onModify, onDraftMove, onAtr, onUseInOrder, onError }) {
   const boxRef = useRef(null);
   const chartRef = useRef(null);
   const seriesRef = useRef(null);
@@ -30,7 +30,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
   const [slots, setSlots] = useState(loadSlots);
   const [api, setApi] = useState(null); // {chart, series} once created, for the drawing layer
   const latest = useRef({});
-  latest.current = { positions, signal, pairSignals, ai, quote, spec, onModify, onError, onDraftMove, onAtr, pair, timeframe, draft };
+  latest.current = { positions, signal, histSignal, pairSignals, ai, quote, spec, onModify, onError, onDraftMove, onAtr, pair, timeframe, draft };
 
   // ---- create chart once -------------------------------------------------
   useEffect(() => {
@@ -189,7 +189,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
 
   // ---- price lines: positions, pending orders, scanner signal ------------
   function desiredLines() {
-    const { positions, signal, ai, quote, spec } = latest.current;
+    const { positions, signal, histSignal, ai, quote, spec } = latest.current;
     const out = [];
     for (const p of positions) {
       const long = p.direction === "long";
@@ -227,6 +227,13 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
         for (const [k, t, lab] of [["t1", pl.tp1, "TP1"], ["t2", pl.tp2, "TP2"], ["t3", pl.tp3, "TP3"]]) if (t?.price != null) out.push({ key: `sg:${k}`, price: Number(t.price), color: THEME.buy, style: LineStyle.Dotted, width: 1, title: `${tag} ${lab}${t.rr ? ` ${t.rr}R` : ""}` });
       } else if (signal.take_profit != null) out.push({ key: "sg:tp", price: Number(signal.take_profit), color: THEME.buy, style: LineStyle.Dotted, width: 1, title: `${tag} target` });
     }
+    if (!signal && histSignal && !compact) {      // finished signal: same levels, dashed and labelled with how it ended
+      const h = histSignal, st = String(h.reasoning?.lifecycle?.state || "closed").replace(/_/g, " "), pl = h.reasoning?.plan, tag = `SIG ${h.grade} ${h.direction === "long" ? "BUY" : "SELL"} (${st})`;
+      const dim = (c) => c + "99";
+      if (h.entry != null) out.push({ key: "hs:en", price: Number(h.entry), color: dim(THEME.signal), style: LineStyle.Dashed, width: 1, title: `${tag} entry` });
+      if (h.stop_loss != null) out.push({ key: "hs:sl", price: Number(h.stop_loss), color: dim(THEME.sell), style: LineStyle.Dashed, width: 1, title: `${tag} stop` });
+      for (const [k, t, lab] of [["t1", pl?.tp1, "TP1"], ["t2", pl?.tp2, "TP2"], ["t3", pl?.tp3, "TP3"]]) if (t?.price != null) out.push({ key: `hs:${k}`, price: Number(t.price), color: dim(THEME.buy), style: LineStyle.Dotted, width: 1, title: `${tag} ${lab}` });
+    }
     if (ai && !compact) {
       const t = `AI ${ai.verdict === "long" ? "BUY" : "SELL"} ${ai.confidence}%`;
       for (const [k, v, lab] of [["en", ai.entry, "entry"], ["sl", ai.stop_loss, "stop"], ["t1", ai.tp1, "TP1"], ["t2", ai.tp2, "TP2"], ["t3", ai.tp3, "TP3"]])
@@ -251,7 +258,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
       else linesRef.current.set(w.key, { line: series.createPriceLine(opts), drag: w.drag, price: w.price });
     }
   }
-  const sig = JSON.stringify([positions.map((p) => [p.id, p.status, p.entry_price, p.stop_loss, p.take_profit, p.lots]), signal?.id, ai?.id, draft && [draft.side, draft.otype, draft.entry, draft.sl, draft.tp, draft.slMoney, draft.tpMoney]]);
+  const sig = JSON.stringify([positions.map((p) => [p.id, p.status, p.entry_price, p.stop_loss, p.take_profit, p.lots]), signal?.id, histSignal?.id, histSignal?.reasoning?.lifecycle?.state, ai?.id, draft && [draft.side, draft.otype, draft.entry, draft.sl, draft.tp, draft.slMoney, draft.tpMoney]]);
   useEffect(syncLines, [sig, quote?.bid, quote?.ask, spec?.tick_size, spec?.tick_value, compact]);
 
   // ---- drag SL/TP lines --------------------------------------------------

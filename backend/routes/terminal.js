@@ -138,6 +138,13 @@ async function scanPairs(db) {
 function ingestRouter(db) {
   const r = express.Router();
 
+  // economic calendar pushed by the bridge (its home IP is not rate-limited like Render's)
+  r.post("/news", wrap(async (req, res) => {
+    const raw = req.body?.raw;
+    if (!Array.isArray(raw) || !raw.length) return res.status(400).json({ error: "raw array required" });
+    res.json({ ingested: await require("../lib/news").ingest(raw) });
+  }));
+
   r.post("/ticks", wrap(async (req, res) => {
     const { quotes, specs, bridge, account, closed_deals, results } = req.body || {};
     mk.noteBridge(bridge);

@@ -3,7 +3,22 @@
 // and the News page shows the error.
 // The free feed rate-limits shared hosting IPs (HTTP 429), so: several mirrors, a long cache, a back-off
 // after a refusal, and a copy saved in Supabase so a Render restart never needs to hit the feed again.
-const FEEDS = [process.env.NEWS_FEED_URL, "https://nfs.faireconomy.media/ff_calendar_thisweek.json", "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json"].filter(Boolean);
+// The free feed only publishes the current and the next week. Every event ever seen is kept (about 70 days), so the
+// month view fills in as weeks are published. Your PC's bridge also fetches the feed and pushes it here (see ingest()),
+// because Render's shared IP is often rate-limited (HTTP 429) while a home connection is not.
+const FEEDS = [
+  [process.env.NEWS_FEED_URL, "https://nfs.faireconomy.media/ff_calendar_thisweek.json", "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json"].filter(Boolean),
+  ["https://nfs.faireconomy.media/ff_calendar_nextweek.json", "https://cdn-nfs.faireconomy.media/ff_calendar_nextweek.json"],
+];
+const KEEP_MS = 70 * 24 * 3600 * 1000;
+const keyOf = (e) => `${e.time}|${e.currency}|${e.title}`;
+function merge(oldEvents, fresh) {
+  const m = new Map();
+  for (const e of oldEvents || []) m.set(keyOf(e), e);
+  for (const e of fresh) { const o = m.get(keyOf(e)); m.set(keyOf(e), { ...o, ...e, actual: e.actual || o?.actual || null }); } // newer data wins, but a published actual is never lost
+  const cut = Date.now() - KEEP_MS;
+  return [...m.values()].filter((e) => e.time >= cut).sort((a, b) => a.time - b.time);
+}
 const TTL_MS = 60 * 60 * 1000;          // refresh hourly when healthy
 const RETRY_MS = 15 * 60 * 1000;        // wait 15 min after a failure (30 after a 429)
 let cache = { at: 0, events: [], error: null };
@@ -49,17 +64,17 @@ async function ensure(force = false) {
   if (inflight) return inflight;
   inflight = (async () => {
     lastTry = Date.now();
-    let lastErr = null, limited = false;
-    for (const url of FEEDS) {
-      try {
-        const events = await fetchOne(url);
-        if (events.length) { cache = { at: Date.now(), events, error: null }; save(events); return cache; }
-        lastErr = new Error("Calendar feed returned no events");
-      } catch (e) { lastErr = e; if (e.status === 429) limited = true; }
+    let lastErr = null, limited = false, got = [];
+    for (const group of FEEDS) {            // each group = mirrors of ONE feed (this week, next week)
+      for (const url of group) {
+        try { const ev = await fetchOne(url); if (ev.length) { got = got.concat(ev); break; } lastErr = new Error("Calendar feed returned no events"); }
+        catch (e) { lastErr = e; if (e.status === 429) limited = true; }
+      }
     }
+    if (got.length) { const events = merge(cache.events, got); cache = { at: Date.now(), events, error: null }; save(events); return cache; }
     // keep the old events (still useful), and back off before trying again
     const wait = limited ? RETRY_MS * 2 : RETRY_MS;
-    cache = { at: Date.now() - TTL_MS + wait, events: cache.events, error: (lastErr?.message || "Calendar feed unreachable") + (cache.events.length ? " — showing the last saved calendar." : "") };
+    cache = { at: Date.now() - TTL_MS + wait, events: cache.events, error: (lastErr?.message || "Calendar feed unreachable") + (cache.events.length ? " — showing the last saved calendar. Your bridge will refresh it from your PC." : "") };
     return cache;
   })().finally(() => { inflight = null; });
   return inflight;
@@ -92,4 +107,15 @@ function nextHigh(nowMs, impacts = ["high"]) {
   return cache.events.find((e) => impacts.includes(e.impact) && e.time >= nowMs - 5 * 60000) || null;
 }
 
-module.exports = { retryInSec: () => Math.max(0, Math.ceil((60000 - (Date.now() - lastTry)) / 1000)), ensure, blocking, nextHigh, currenciesFor, state: () => cache, _setForTest: (events) => { cache = { at: Date.now(), events, error: null }; } };
+// Raw feed JSON pushed by the bridge (runs on the user's PC, so it is not rate-limited like Render).
+async function ingest(raw) {
+  if (!loadedDb) await loadSaved();
+  const fresh = normalize(raw);
+  if (!fresh.length) return 0;
+  const events = merge(cache.events, fresh);
+  cache = { at: Date.now(), events, error: null };
+  await save(events);
+  return fresh.length;
+}
+
+module.exports = { ingest, retryInSec: () => Math.max(0, Math.ceil((60000 - (Date.now() - lastTry)) / 1000)), ensure, blocking, nextHigh, currenciesFor, state: () => cache, _setForTest: (events) => { cache = { at: Date.now(), events, error: null }; } };
