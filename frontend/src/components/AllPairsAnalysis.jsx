@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import PairPicker from "./PairPicker";
@@ -32,11 +32,26 @@ export default function AllPairsAnalysis({ status, onAnalysed }) {
   const toggle = (p) => setSel((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; });
   const pick = (list) => setSel(new Set(list.slice(0, 40)));
 
-  async function scanAll() {
+  const [live, setLive] = useState(false);
+  async function scanAll(thenAi = false, quiet = false) {
     if (!sel.size) return;
-    setBusy(true); setErr(""); setNote("");
-    try { const r = await api.aiOverview([...sel]); setRows(r.rows); setAt(r.at); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    if (!quiet) { setBusy(true); setErr(""); setNote(""); }
+    try {
+      const r = await api.aiOverview([...sel]);
+      setRows((old) => (quiet && old ? r.rows.map((x) => { const o = old.find((y) => y.pair === x.pair); return { ...x, ai: o?.ai && (!x.ai || new Date(o.ai.created_at) > new Date(x.ai.created_at)) ? o.ai : x.ai }; }) : r.rows)); setAt(r.at);
+      if (thenAi) { // fresh AI opinion on the pairs chosen in the scope box, using the numbers that were just read
+        const ok = r.rows.filter((x) => x.ready), list = (scope === "setups" ? ok.filter((x) => !x.engine.skipped) : ok).map((x) => x.pair);
+        if (!quiet) setBusy(false);
+        if (list.length) await askAi(list); else setNote("No pair has a rule-engine setup right now, so the AI was not asked. Choose 'every pair read' to ask about all of them.");
+      }
+    } catch (e) { if (!quiet) setErr(e.message); } finally { if (!quiet) setBusy(false); }
   }
+  // Live mode: re-read every pair each minute while this tab is open (free, no AI)
+  useEffect(() => {
+    if (!live) return undefined;
+    const t = setInterval(() => { if (!busy && !prog) scanAll(false, true); }, 60000);
+    return () => clearInterval(t);
+  });
 
   const setAi = (pair, a) => setRows((rs) => rs.map((r) => (r.pair === pair ? { ...r, ai: a } : r)));
   async function askOne(pair) {
@@ -82,9 +97,11 @@ export default function AllPairsAnalysis({ status, onAnalysed }) {
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-[240px] flex-1 max-w-sm"><PairPicker buttonLabel="Add" exclude={choices} placeholder="Add another symbol..." onPick={(s) => { setExtra((e) => [...e, s]); setSel((x) => new Set([...x, s])); }} /></div>
-          <button onClick={scanAll} disabled={busy || !sel.size} className="btn-primary flex items-center gap-2"><ScanSearch size={16} className={busy ? "animate-pulse" : ""} /> {busy ? "Scanning…" : `Scan ${sel.size} pair${sel.size === 1 ? "" : "s"} now`}</button>
+          <button onClick={() => scanAll()} disabled={busy || !sel.size} className="btn-primary flex items-center gap-2"><ScanSearch size={16} className={busy ? "animate-pulse" : ""} /> {busy ? "Scanning…" : `Scan ${sel.size} pair${sel.size === 1 ? "" : "s"} now`}</button>
+          <button onClick={() => scanAll(true)} disabled={busy || !!prog || !sel.size || !status?.configured} className="btn-secondary flex items-center gap-2" title="Scans, then asks the AI for a FRESH opinion on the pairs chosen in the 'Ask the AI about' box. Uses your daily AI allowance."><Sparkles size={15} /> Scan + fresh AI</button>
+          <label className="flex items-center gap-1 text-xs pb-2"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Live: rescan every minute</label>
         </div>
-        <p className="text-xs text-muted">The scan is instant and free: it reads each pair's trend and runs the rule engine. The AI is only asked afterwards, on the pairs you choose, because free AI plans allow a limited number of analyses per day.</p>
+        <p className="text-xs text-muted">The scan is instant and free and always uses the latest prices: it reads each pair's trend and runs the rule engine. The 'Saved AI opinion' column is the last time the AI was asked (not updated by a scan, because free AI plans allow a limited number of analyses per day). Use 'Scan + fresh AI' or 'Ask AI' to refresh it.</p>
       </div>
 
       {err && <p className="text-bad text-sm">{err}</p>}
@@ -122,7 +139,7 @@ export default function AllPairsAnalysis({ status, onAnalysed }) {
           <div className="card overflow-x-auto p-0">
             <table className="w-full text-sm text-left">
               <thead className="text-xs text-muted uppercase">
-                <tr><th className="p-3">Pair</th><th>Daily / H4</th><th>Rule engine</th><th>Entry</th><th>Stop · TP2</th><th>Latest AI opinion</th><th></th></tr>
+                <tr><th className="p-3">Pair</th><th>Daily / H4</th><th>Rule engine</th><th>Entry</th><th>Stop · TP2</th><th>Saved AI opinion</th><th></th></tr>
               </thead>
               <tbody>
                 {shown.map((r) => {
@@ -143,7 +160,7 @@ export default function AllPairsAnalysis({ status, onAnalysed }) {
                           <>
                             <b className={ai.verdict === "long" ? "text-good" : ai.verdict === "short" ? "text-bad" : "text-muted"}>{ai.status === "rejected" ? "Rejected by risk rules" : ai.verdict === "none" ? "No trade" : `${ai.verdict.toUpperCase()} ${ai.confidence}%`}</b>
                             {agree && <span className={`ml-2 text-xs ${agree === "agree" ? "text-good" : "text-warn"}`}>{agree === "agree" ? "agrees with the rules" : "disagrees with the rules"}</span>}
-                            <p className="text-xs text-muted">{ago(ai.created_at)}{ai.summary ? ` · ${ai.summary.slice(0, 110)}${ai.summary.length > 110 ? "…" : ""}` : ""}</p>
+                            <p className="text-xs text-muted">{Date.now() - new Date(ai.created_at).getTime() > 2 * 3600e3 && <span className="mr-1 px-1 rounded bg-warn/20 text-warn" title="The AI is not run on every scan. Press Ask AI, or Scan + fresh AI, for a new opinion.">old</span>}{ago(ai.created_at)}{ai.summary ? ` · ${ai.summary.slice(0, 110)}${ai.summary.length > 110 ? "…" : ""}` : ""}</p>
                           </>) : <span className="text-muted">not asked yet</span>}</td>
                       </>)}
                       <td className="p-3 whitespace-nowrap">
