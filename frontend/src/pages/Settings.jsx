@@ -77,8 +77,8 @@ export default function Settings() {
   }, []);
 
   // Where inside the FVG/order-block zone the limit order sits. Stored with the other trading settings and read by the scanner.
-  async function saveEntryFrac(v) {
-    const next = { ...edgeData, entry_frac: v };
+  async function saveEntryFrac(v, key = "entry_frac") {
+    const next = { ...edgeData, [key]: v };
     setEdgeData(next); setEntryMsg("");
     const { data: { user } } = await supabase.auth.getUser();
     const { error } = await supabase.from("edge_settings").upsert({ user_id: user.id, data: next, updated_at: new Date().toISOString() });
@@ -303,6 +303,18 @@ export default function Settings() {
             <summary className="cursor-pointer text-sm text-gold">Recommended pairs for more entry opportunities</summary>
             <div className="mt-3"><RecommendedPairs current={scannerConfig.pairs} onAdd={(syms) => setScanner("pairs", [...scannerConfig.pairs, ...syms])} /></div>
           </details>
+        </div>
+
+        <div>
+          <label className="label">Signal profile</label>
+          <select className="input max-w-xs" value={["strict", "balanced", "wide"].includes(edgeData.signal_profile) ? edgeData.signal_profile : "strict"} onChange={(e) => saveEntryFrac(e.target.value, "signal_profile")}>
+            <option value="strict">Strict (original)</option>
+            <option value="balanced">Balanced: more setups, same scoring</option>
+            <option value="wide">Wide: most setups, lowest bar</option>
+          </select>
+          <p className="text-xs text-muted mt-1">
+            Balanced gives price a little longer to reclaim a sweep and shift structure, and also allows reversals against the Daily trend when H4 agrees (graded B at most). Wide goes further (graded C at most, minimum reward 1.5R). Every signal still shows its A/B/C grade and a counter-trend note, so you can filter by grade. Choose using Backtest → Audit all my scanner pairs, not by feel.
+          </p>
         </div>
 
         <div>

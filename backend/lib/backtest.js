@@ -3,6 +3,7 @@
 // candles AFTER the candle on which it was first detected.
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 const { analyze, TF_SEC } = require("./detection/engine");
+const { profileOpts } = require("./detection/profiles");
 const { evaluatePlan } = require("./detection/outcome");
 const tms = (t) => (typeof t === "number" ? (t < 1e12 ? t * 1000 : t) : Date.parse(t));
 
@@ -39,7 +40,7 @@ function summarize(trades) {
 }
 const group = (trades, key) => { const m = {}; for (const t of trades) (m[key(t)] ||= []).push(t); return Object.fromEntries(Object.entries(m).map(([k, v]) => { const s = summarize(v); delete s.curve; return [k, s]; })); };
 
-async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C", costAtr = 0.06, entryFrac = 0.5 } = {}) {
+async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C", costAtr = 0.06, entryFrac = 0.5, profile = "strict" } = {}) {
   const m15 = await loadAll(pair, "M15", maxCandles), h4 = await loadAll(pair, "H4", 3000), d1 = await loadAll(pair, "D1", 1500);
   if (m15.length < 600) throw new Error(`Only ${m15.length} M15 candles stored for ${pair}. Open it in the Terminal or add it to the scanner and let the bridge backfill, then try again.`);
   if (d1.length < 15 && h4.length < 40) throw new Error(`Not enough D1/H4 history for ${pair}.`);
@@ -51,7 +52,7 @@ async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C",
     while (di < d1.length && tms(d1[di].time) <= now) di++;
     while (hi < h4.length && tms(h4[hi].time) <= now) hi++;
     // analyze() drops the newest candle (it may still be forming), so hand it candle i+1 as that forming one
-    const res = analyze(pair, { M15: m15.slice(Math.max(0, i - 440), i + 2), H4: h4.slice(Math.max(0, hi - 160), hi), D1: d1.slice(Math.max(0, di - 70), di) }, { skipStale: true, entryFrac });
+    const res = analyze(pair, { M15: m15.slice(Math.max(0, i - 440), i + 2), H4: h4.slice(Math.max(0, hi - 160), hi), D1: d1.slice(Math.max(0, di - 70), di) }, { ...profileOpts(profile), skipStale: true, entryFrac });
     if (res.skipped || (rank[res.grade] || 0) < (rank[minGrade] || 1)) continue;
     const key = String(res.candleTime); if (seen.has(key)) continue; // frozen at first detection, like the live scanner
     seen.set(key, { res, idx: i });
@@ -78,9 +79,10 @@ async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C",
     : ci && ci[1] < 0 ? { level: "negative", text: "Negative after costs. On this pair the current rules lose money. Do not trade it until it improves." }
     : { level: "unproven", text: "No proven edge yet: the result is within the range that luck alone can produce." };
   return {
-    pair, candles: m15.length, from: m15[0].time, to: m15[m15.length - 1].time, step, ms: Date.now() - t0, costAtr, entryFrac,
+    pair, candles: m15.length, from: m15[0].time, to: m15[m15.length - 1].time, step, ms: Date.now() - t0, costAtr, entryFrac, profile,
     overall: stats, gross: { totalR: gross.totalR, avgR: gross.avgR, winRate: gross.winRate, profitFactor: gross.profitFactor }, baseline, verdict,
     byGrade: group(closedTrades, (t) => t.grade), bySession: group(closedTrades, (t) => t.session), byDirection: group(closedTrades, (t) => t.direction),
+    rs: net.filter((t) => t.filled && t.closed).map((t) => t.resultR), // every closed trade's R, so pairs can be pooled
     trades: trades.slice().sort((a, b) => b.time - a.time).slice(0, 80).map(({ plan, idx, atr, ...t }) => t),
     caveat: `Past results do not guarantee future results. Results are after an assumed trading cost of ${costAtr} x ATR per trade (spread plus slippage). Entries assume a limit order fills when price trades slightly through it (3% of ATR). "Missed" = price ran to TP1 without ever coming back to the entry.`,
   };

@@ -148,7 +148,7 @@ export default function Signals() {
                     <div>
                       <p className="font-semibold">
                         {s.pair} — {s.direction.toUpperCase()}{" "}
-                        <span className={GRADE_STYLES[s.grade]?.split(" ")[1]}>Grade {s.grade}</span>
+                        <span className={GRADE_STYLES[s.grade]?.split(" ")[1]}>Grade {s.grade}</span>{s.reasoning?.counterTrend && <span className="ml-2 text-[11px] px-1.5 py-0.5 rounded bg-warn/20 text-warn" title="Trades against the Daily trend; H4 agrees (balanced profile)">counter-trend</span>}
                       </p>
                       <p className="text-xs text-muted">
                         {MODEL_LABEL[s.model] || s.model} · {SESSION_LABEL[s.session] || s.session} · HTF bias: {s.htf_bias} ·{" "}

@@ -64,7 +64,8 @@ router.post("/backtest", async (req, res) => {
     const step = Math.min(Math.max(parseInt(req.body?.step, 10) || 4, 1), 16);
     const minGrade = ["A", "B", "C"].includes(req.body?.minGrade) ? req.body.minGrade : "C";
     const entryFrac = [0, 0.25, 0.5].includes(Number(req.body?.entryFrac)) ? Number(req.body.entryFrac) : 0.5;
-    const costAtr = Math.min(Math.max(Number(req.body?.costAtr), 0), 0.5); res.json(await runBacktest(pair, { step, minGrade, entryFrac, costAtr: Number.isFinite(costAtr) && req.body?.costAtr != null ? costAtr : 0.06 }));
+    const profile = ["strict", "balanced", "wide"].includes(req.body?.profile) ? req.body.profile : "strict";
+    const costAtr = Math.min(Math.max(Number(req.body?.costAtr), 0), 0.5); res.json(await runBacktest(pair, { step, minGrade, entryFrac, profile, costAtr: Number.isFinite(costAtr) && req.body?.costAtr != null ? costAtr : 0.06 }));
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 

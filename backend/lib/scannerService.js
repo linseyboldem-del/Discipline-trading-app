@@ -1,5 +1,5 @@
 const { supabaseAdmin } = require("../db/supabaseAdmin");
-const { analyzePair } = require("./detection");
+const { analyzePair, profileOpts } = require("./detection");
 const { sendTelegramMessage, formatSignalMessage, formatFillMessage, formatOutcomeMessage } = require("./telegram");
 
 async function loadCandles(pair, timeframe, limit = 150) {
@@ -60,12 +60,20 @@ async function userEntryFrac(userId) {
   try { const r = await supabaseAdmin.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); const v = Number(r?.data?.data?.entry_frac); return r?.data?.data?.entry_frac != null && [0, 0.25, 0.5].includes(v) ? v : undefined; } catch { return undefined; }
 }
 
+// engine options for this user: signal profile (Settings) + entry placement
+async function userEngineOpts(userId) {
+  let prof = "strict";
+  try { const r = await supabaseAdmin.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); const v = r?.data?.data?.signal_profile; if (["strict", "balanced", "wide"].includes(v)) prof = v; } catch { /* default */ }
+  const ef = await userEntryFrac(userId);
+  return { ...profileOpts(prof), ...(ef != null ? { entryFrac: ef } : {}), _profile: prof };
+}
+
 async function runScanForUser(userId) {
   const { data: config, error: configErr } = await supabaseAdmin.from("scanner_config").select("*").eq("user_id", userId).maybeSingle();
   if (configErr) throw new Error(configErr.message);
   if (!config) throw new Error("No scanner_config found for this user. Set it up in Settings first.");
 
-  const results = []; const entryFrac = await userEntryFrac(userId);
+  const results = []; const engineOpts = await userEngineOpts(userId);
   for (const pair of config.pairs) {
     const candlesByTimeframe = {};
     for (const tf of config.timeframes) candlesByTimeframe[tf] = await loadCandles(pair, tf, tf === "M15" || tf === "H1" || tf === "M5" ? 450 : tf === "H4" ? 160 : 70);
@@ -73,7 +81,7 @@ async function runScanForUser(userId) {
 
     try { await trackOutcomes(userId, pair, entryCandles, config); } catch (e) { console.error(`[scanner] outcome tracking failed for ${pair}:`, e.message); }
 
-    const result = analyzePair(pair, candlesByTimeframe, entryFrac != null ? { entryFrac } : {});
+    const result = analyzePair(pair, candlesByTimeframe, engineOpts);
     results.push(result);
 
     if (result.skipped) {
@@ -122,10 +130,10 @@ async function runScanForUser(userId) {
       await supabaseAdmin.from("signals").update({ notified: true }).eq("id", inserted.id);
     }
   }
-  lastScans.set(userId, { at: Date.now(), results: results.map((r) => ({ pair: r.pair, skipped: !!r.skipped, stale: !!r.stale, reason: r.reason || null, grade: r.grade || null, direction: r.direction || null, state: r.state || null })) });
+  lastScans.set(userId, { at: Date.now(), results: results.map((r) => ({ pair: r.pair, skipped: !!r.skipped, stale: !!r.stale, reason: r.reason || null, grade: r.grade || null, direction: r.direction || null, state: r.state || null, funnel: r.funnel || null })) });
   return results;
 }
 const lastScans = new Map();
 const getLastScan = (userId) => lastScans.get(userId) || null;
 
-module.exports = { runScanForUser, loadCandles, getLastScan, userEntryFrac };
+module.exports = { runScanForUser, loadCandles, getLastScan, userEntryFrac, userEngineOpts };

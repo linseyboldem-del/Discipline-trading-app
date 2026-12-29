@@ -55,7 +55,8 @@ export default function Health() {
                   <td className="py-1.5 pr-3 font-medium">{p.pair}</td>
                   <td className="pr-3"><span className={p.dataStatus === "live" ? "text-good" : p.dataStatus === "missing" ? "text-bad" : "text-warn"}>{p.dataStatus === "live" ? "live" : p.dataStatus === "missing" ? "no data" : "market closed / stale"}</span></td>
                   <td className="pr-3">{p.m15Candles}</td>
-                  <td className="text-muted">{!p.scan ? "not scanned yet" : p.scan.skipped ? p.scan.reason : `${p.scan.direction} · grade ${p.scan.grade} (${p.scan.state})`}</td>
+                  <td className="text-muted">{!p.scan ? "not scanned yet" : p.scan.skipped ? p.scan.reason : `${p.scan.direction} · grade ${p.scan.grade} (${p.scan.state})`}
+                    {p.scan?.funnel && <div className="text-[11px] opacity-70" title="Counted over the last candles scanned: liquidity sweeps found, price reclaimed the level, structure shift confirmed, zone left behind, plan still alive, scored high enough">funnel: {p.scan.funnel.sweeps} sweeps → {p.scan.funnel.reclaimed} reclaimed → {p.scan.funnel.mss} structure shifts → {p.scan.funnel.zones} zones → {p.scan.funnel.alive} still valid → {p.scan.funnel.graded} graded{p.scan.funnel.blockedByDaily ? ` · ${p.scan.funnel.blockedByDaily} direction(s) blocked by Daily trend` : ""}</div>}</td>
                 </tr>))}</tbody></table></div>
             {h.pairs.some((p) => p.dataStatus === "missing") && <p className="text-xs text-warn mt-2">"No data" usually means the symbol name does not exist on your broker. Open Rules & Settings and use Fix names.</p>}
           </div>

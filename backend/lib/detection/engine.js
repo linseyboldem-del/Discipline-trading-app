@@ -82,7 +82,7 @@ function findOb(c, ext, dir) { // last candle of the opposite colour at the star
 
 // Try to build one complete setup for `dir` (-1 = short after a buy-side sweep, +1 = long after a sell-side sweep)
 function buildSetups(ctx, dir) {
-  const { c, atr, pools, n, o } = ctx, last = n - 1, A = atr[last], res = [];
+  const { c, atr, pools, n, o, fun } = ctx, last = n - 1, A = atr[last], res = [];
   const sweptSide = dir === -1 ? "buy" : "sell";
   for (const pool of pools) {
     if (pool.side !== sweptSide) continue;
@@ -90,13 +90,16 @@ function buildSetups(ctx, dir) {
       if (pool.i >= 0 && pool.i > j - 3) continue;
       const wick = dir === -1 ? c[j].high > pool.price : c[j].low < pool.price; if (!wick) continue;
       if (pool.i >= 0 && !unbrokenSince(c, pool.i + 1, j - 1, pool.price, pool.side)) continue; // liquidity was already taken before
+      fun.sweeps++;
       let r = -1; for (let q = j; q <= Math.min(j + o.reclaim - 1, last); q++) if (dir === -1 ? c[q].close < pool.price : c[q].close > pool.price) { r = q; break; }
       if (r < 0) continue;
+      fun.reclaimed++;
       let ext = j, extPx = dir === -1 ? c[j].high : c[j].low; for (let q = j; q <= r; q++) { const v = dir === -1 ? c[q].high : c[q].low; if (dir === -1 ? v > extPx : v < extPx) { extPx = v; ext = q; } }
       // MSS: close beyond the last internal swing that formed before the sweep extreme
       const piv = pivots(c.slice(0, ext + 1), 2), ref = (dir === -1 ? piv.lo : piv.hi).filter((x) => x.i < ext && x.i >= ext - 30).slice(-1)[0]; if (!ref) continue;
       let m = -1; for (let q = ext + 1; q <= Math.min(ext + o.mssMax, last); q++) { if (dir === -1 ? c[q].high > extPx : c[q].low < extPx) { break; } if (dir === -1 ? c[q].close < ref.price : c[q].close > ref.price) { m = q; break; } }
       if (m < 0) continue;
+      fun.mss++;
       let big = 0, strong = false; for (let q = ext + 1; q <= m; q++) { const rg = c[q].high - c[q].low, bd = Math.abs(c[q].close - c[q].open); if (rg > big) big = rg; if (bd >= A * 0.9 && (dir === -1 ? c[q].close < c[q].open : c[q].close > c[q].open)) strong = true; }
       const disp = strong || big >= A * 1.3;
       // zone left by the displacement
@@ -104,6 +107,7 @@ function buildSetups(ctx, dir) {
       const fvg = fvgs.sort((a, b) => b.hi - b.lo - (a.hi - a.lo))[0] || null, ob = findOb(c, ext, dir);
       if (!fvg && !ob) continue;
       if (!fvg && !disp) continue; // an order block alone needs a strong displacement
+      fun.zones++;
       let zone, unicorn = false;
       if (fvg && ob && fvg.lo <= ob.hi && ob.lo <= fvg.hi && Math.min(fvg.hi, ob.hi) - Math.max(fvg.lo, ob.lo) >= A * 0.1) { zone = { lo: Math.max(fvg.lo, ob.lo), hi: Math.min(fvg.hi, ob.hi), type: "FVG + OB overlap" }; unicorn = true; }
       else if (fvg) zone = { lo: fvg.lo, hi: fvg.hi, type: "Fair Value Gap" }; else zone = { lo: ob.lo, hi: ob.hi, type: "Order Block" };
@@ -117,6 +121,7 @@ function buildSetups(ctx, dir) {
       if (risk < A * o.minRisk) { risk = A * o.minRisk; sl = entry - dir * risk; }
       if (risk > A * o.maxRisk) { res.push({ rejected: `stop too wide (${(risk / A).toFixed(1)} ATR)` }); continue; }
       if (entry === c[last].close) continue;
+      fun.planned++;
       // has price already been through the plan since the MSS?
       let fillIdx = -1, dead = null; const fb = A * 0.03; // a limit order only counts as filled when price trades slightly THROUGH it
       for (let q = m + 1; q <= last; q++) {
@@ -129,6 +134,7 @@ function buildSetups(ctx, dir) {
       const state = fillIdx >= 0 ? (last - fillIdx <= 3 ? "active" : null) : "pending";
       if (!state) { res.push({ rejected: "filled earlier and running — not a new entry" }); continue; }
       if (state === "pending" && Math.abs(entry - c[last].close) > A * o.maxAway) { res.push({ rejected: "price is too far from the entry zone" }); continue; }
+      fun.alive++;
       res.push({ dir, pool, sweepIdx: ext, reclaimIdx: r, extPx, ref, mssIdx: m, disp, zone, unicorn, fvg: !!fvg, ob: !!ob, entry, sl, risk, state, fillIdx });
     }
   }
@@ -155,6 +161,7 @@ function targets(ctx, s) {
 }
 
 function gradeOf(ctx, s, tg, biasInfo) {
+  const minScore = ctx.o.minScore ?? 5;
   const { c } = ctx, pts = [], why = []; let score = 0;
   const add = (p, t) => { score += p; pts.push(`+${p} ${t}`); };
   add(1, `${s.dir === -1 ? "Buy-side" : "Sell-side"} liquidity sweep (${s.pool.kind === "equal" ? "equal " + (s.dir === -1 ? "highs" : "lows") : s.pool.kind === "pdh" ? "previous-day high" : s.pool.kind === "pdl" ? "previous-day low" : "swing " + (s.dir === -1 ? "high" : "low")})`);
@@ -166,7 +173,7 @@ function gradeOf(ctx, s, tg, biasInfo) {
   const sess = getSessionFromServerTime(new Date(tms(c[s.mssIdx].time)));
   if (KILL.includes(sess)) add(1, `structure shift inside the ${sess.replace("_", " ").toUpperCase()} kill zone`);
   if (tg.tp2.rr >= 3) add(1, `target ${tg.tp2.rr.toFixed(1)}R away`);
-  const grade = score >= 9 ? "A" : score >= 7 ? "B" : score >= 5 ? "C" : null;
+  const grade = score >= 9 ? "A" : score >= 7 ? "B" : score >= minScore ? "C" : null;
   return { score, grade, pts, session: sess };
 }
 
@@ -187,7 +194,7 @@ function staleReason(c, tfSec, now) {
 
 const fr_of = (o) => Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
 function analyze(pair, tf, opts = {}) {
-  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, ...opts };
+  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, ...opts };
   const entryKey = tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey];
   if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
@@ -195,22 +202,26 @@ function analyze(pair, tf, opts = {}) {
   { const why = staleReason(c, TF_SEC[entryKey], opts.skipStale ? "skip" : (opts.now ?? Date.now())); if (why) return { pair, skipped: true, stale: true, reason: why }; }
   const atr = atrSeries(c), n = c.length; if (atr[n - 1] == null) return { pair, skipped: true, reason: "Not enough candles for ATR" };
   const bD = d1 ? biasOf(d1, 2) : { dir: 0, structure: "n/a", note: "no D1 data" }, b4 = h4 ? biasOf(h4, 3) : { dir: 0, structure: "n/a", note: "no H4 data" };
-  const pools = buildPools(c, atr[n - 1], d1), ctx = { c, atr, n, o, pools, h4, d1 };
+  const fun = { pools: 0, sweeps: 0, reclaimed: 0, mss: 0, zones: 0, planned: 0, alive: 0, graded: 0, blockedByDaily: 0 };
+  const pools = buildPools(c, atr[n - 1], d1), ctx = { c, atr, n, o, pools, h4, d1, fun }; fun.pools = pools.length;
   const rangeSrc = h4 ? h4.slice(-60) : d1.slice(-20), rHi = Math.max(...rangeSrc.map((x) => x.high)), rLo = Math.min(...rangeSrc.map((x) => x.low)), rMid = (rHi + rLo) / 2;
   const rejects = []; let best = null;
   for (const dir of [-1, 1]) {
-    if (bD.dir === -dir) { rejects.push(`${dir === 1 ? "long" : "short"} setups ignored: Daily trend is ${bD.dir === 1 ? "up" : "down"}`); continue; }
+    const counter = bD.dir === -dir;      // trading against the Daily trend
+    if (counter && (o.counterTrend === "block" || (o.counterTrend === "h4" && b4.dir !== dir))) { fun.blockedByDaily++; rejects.push(`${dir === 1 ? "long" : "short"} setups ignored: Daily trend is ${bD.dir === 1 ? "up" : "down"}${o.counterTrend === "h4" ? " and H4 does not agree" : ""}`); continue; }
     for (const s of buildSetups(ctx, dir)) {
       if (s.rejected) { rejects.push(s.rejected); continue; }
       const tg = targets(ctx, s); if (tg.rejected) { rejects.push(tg.rejected); continue; }
       const bias = { d1: bD.dir, h4: b4.dir, discount: dir === 1 ? s.entry < rMid : s.entry > rMid };
-      const g = gradeOf(ctx, s, tg, bias); if (!g.grade) { rejects.push(`score ${g.score} below 5`); continue; }
-      let grade = g.grade; if (b4.dir === -dir && grade === "A") grade = "B"; // fighting the H4 trend caps the grade
-      const cand = { s, tg, g: { ...g, grade }, bias, dir };
+      const g = gradeOf(ctx, s, tg, bias); if (!g.grade) { rejects.push(`score ${g.score} below ${o.minScore}`); continue; }
+      fun.graded++;
+      let grade = g.grade; if (b4.dir === -dir && grade === "A") grade = "B";
+      if (counter) { if (grade === "A") grade = "B"; if (o.counterTrend === "on" && grade === "B") grade = "C"; g.pts.push(`counter-trend: Daily is ${bD.dir === 1 ? "up" : "down"}${b4.dir === dir ? ", H4 agrees" : ""} (grade capped ${grade})`); } // fighting the H4 trend caps the grade
+      const cand = { s, tg, g: { ...g, grade }, bias, dir, counter };
       if (!best || cand.g.score > best.g.score || (cand.g.score === best.g.score && cand.s.mssIdx > best.s.mssIdx)) best = cand;
     }
   }
-  if (!best) return { pair, skipped: true, reason: rejects.length ? [...new Set(rejects)].slice(0, 3).join("; ") : "No sweep + structure shift + zone setup in the last " + o.sweepWin + " candles", details: { bias: { d1: bD.note, h4: b4.note } } };
+  if (!best) return { pair, skipped: true, reason: rejects.length ? [...new Set(rejects)].slice(0, 3).join("; ") : "No sweep + structure shift + zone setup in the last " + o.sweepWin + " candles", details: { bias: { d1: bD.note, h4: b4.note } }, funnel: fun };
 
   const { s, tg, g } = best, dirTxt = s.dir === 1 ? "bullish" : "bearish", rr2 = Math.abs(tg.tp2.price - s.entry) / s.risk;
   const f = (x) => Number(x.toFixed(5)), planTp = (t) => (t ? { price: tidy(t.price), rr: Number(t.rr.toFixed(2)), basis: t.kind } : null);
@@ -228,7 +239,7 @@ function analyze(pair, tf, opts = {}) {
     fvg: s.fvg ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Fair value gap left by the displacement leg.` } : null,
     breaker: null,
     riskReward: { planned: Number(rr2.toFixed(2)), minimumRequired: o.minRR, meetsMinimum: rr2 >= o.minRR },
-    plan, score: g.score, scorePoints: g.pts,
+    plan, score: g.score, scorePoints: g.pts, counterTrend: !!best.counter,
     lifecycle: { state: s.state, createdAt: new Date().toISOString(), notified: {} },
     gradeExplanation: `Grade ${g.grade} · score ${g.score}/11. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
   };
@@ -236,7 +247,7 @@ function analyze(pair, tf, opts = {}) {
     pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
     entry: tidy(s.entry), stopLoss: tidy(s.sl), takeProfit: tidy(tg.tp2.price), plannedRR: Number(rr2.toFixed(2)),
     confluences: g.pts.map((x) => x.replace(/^\+\d+ /, "")).concat([`Limit entry ${tidy(s.entry)} in ${s.zone.type} ${tidy(s.zone.lo)}–${tidy(s.zone.hi)}`, `TP1 ${plan.tp1.price} (1R) · TP2 ${plan.tp2.price} (${plan.tp2.rr}R, ${plan.tp2.basis})${plan.tp3 ? ` · TP3 ${plan.tp3.price} (${plan.tp3.rr}R)` : ""}`]),
-    reasoning, candleTime: tms(c[s.mssIdx].time), state: s.state, plan, atr: atr[n - 1], lastCandleTime: lastT,
+    reasoning, funnel: fun, candleTime: tms(c[s.mssIdx].time), state: s.state, plan, atr: atr[n - 1], lastCandleTime: lastT,
   };
 }
 

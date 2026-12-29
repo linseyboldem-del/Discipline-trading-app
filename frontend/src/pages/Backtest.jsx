@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import PairPicker from "../components/PairPicker";
+import PairsAudit from "../components/PairsAudit";
 import { FlaskConical, Play } from "lucide-react";
 
 const f = (v, d = 2) => (v == null ? "—" : Number(v).toFixed(d));
@@ -28,6 +29,7 @@ export default function Backtest() {
   const [step, setStep] = useState(4);
   const [costAtr, setCostAtr] = useState(0.06);
   const [entryFrac, setEntryFrac] = useState(0.5);
+  const [profile, setProfile] = useState("strict");
   const [cmp, setCmp] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -40,7 +42,7 @@ export default function Backtest() {
     const opts = [[0, "Zone edge"], [0.25, "Quarter in"], [0.5, "Middle"]];
     setCmp(opts.map(([frac, label]) => ({ frac, label, r: null })));
     for (const [frac, label] of opts) {
-      try { const r = await api.backtest(pair, step, minGrade, costAtr, frac); setCmp((c) => c.map((x) => (x.frac === frac ? { ...x, r } : x))); }
+      try { const r = await api.backtest(pair, step, minGrade, costAtr, frac, profile); setCmp((c) => c.map((x) => (x.frac === frac ? { ...x, r } : x))); }
       catch (e) { setCmp((c) => c.map((x) => (x.frac === frac ? { ...x, err: e.message } : x))); }
     }
     setBusy(false);
@@ -48,7 +50,7 @@ export default function Backtest() {
   async function run() {
     if (!pair) return;
     setBusy(true); setErr(""); setR(null);
-    try { setCmp(null); setR(await api.backtest(pair, step, minGrade, costAtr, entryFrac)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try { setCmp(null); setR(await api.backtest(pair, step, minGrade, costAtr, entryFrac, profile)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   }
   const o = r?.overall;
   return (
@@ -73,6 +75,8 @@ export default function Backtest() {
           <select className="input" value={costAtr} onChange={(e) => setCostAtr(Number(e.target.value))}><option value={0.03}>Tight (0.03 ATR)</option><option value={0.06}>Typical (0.06 ATR)</option><option value={0.12}>Wide (0.12 ATR)</option><option value={0}>None (unrealistic)</option></select></div>
         <div><p className="text-xs text-muted mb-1">Entry placement</p>
           <select className="input" value={entryFrac} onChange={(e) => setEntryFrac(Number(e.target.value))}><option value={0}>Zone edge (fills most)</option><option value={0.25}>Quarter into the zone</option><option value={0.5}>Middle of the zone (default)</option></select></div>
+        <div><p className="text-xs text-muted mb-1">Signal profile</p>
+          <select className="input" value={profile} onChange={(e) => setProfile(e.target.value)}><option value="strict">Strict (today)</option><option value="balanced">Balanced</option><option value="wide">Wide</option></select></div>
         <button onClick={run} disabled={busy || !pair} className="btn-primary flex items-center gap-2"><Play size={15} /> {busy ? "Replaying history…" : "Run backtest"}</button>
         <button onClick={compare} disabled={busy || !pair} className="btn-secondary" title="Runs the same history three times, once per entry placement">Compare entry placements</button>
       </div>
@@ -94,6 +98,8 @@ export default function Backtest() {
           <p className="text-xs text-muted mt-2">Closer to the edge fills more often but risks more per trade for the same targets. Pick the placement with the best <b>Total R</b> whose range stays above zero, not just the highest fill rate. Small samples (under 30 trades) are a hint, not proof.</p>
         </div>
       )}
+
+      <PairsAudit pairs={pairs} step={step} minGrade={minGrade} costAtr={costAtr} entryFrac={entryFrac} />
 
       {err && <p className="text-bad text-sm">{err}</p>}
       {r && (
