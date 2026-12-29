@@ -1,4 +1,5 @@
 import { supabase } from "./supabaseClient";
+import { fetchRetry } from "./net";
 
 const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8787";
 
@@ -8,7 +9,7 @@ async function authedFetch(path, options = {}) {
   } = await supabase.auth.getSession();
 
   const token = session?.access_token;
-  const res = await fetch(`${BASE_URL}${path}`, {
+  const res = await fetchRetry(`${BASE_URL}${path}`, {
     ...options,
     headers: {
       "Content-Type": "application/json",

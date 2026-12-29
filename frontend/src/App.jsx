@@ -1,5 +1,7 @@
 import { Routes, Route, Navigate } from "react-router-dom";
+import { useEffect, useState } from "react";
 import { useAuth } from "./lib/AuthContext";
+import { onBackendSlow } from "./lib/net";
 import Nav from "./components/Nav";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
@@ -23,6 +25,8 @@ import Broker from "./pages/Broker";
 
 export default function App() {
   const { session, loading } = useAuth();
+  const [slow, setSlow] = useState(false);
+  useEffect(() => onBackendSlow(setSlow), []);
 
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center text-muted">Loading...</div>;
@@ -34,6 +38,7 @@ export default function App() {
 
   return (
     <div className="flex">
+      {slow && <div className="fixed top-0 left-0 right-0 z-50 text-center text-xs py-1 bg-gold text-black">Waking up the backend (the free server sleeps when idle). This can take up to a minute…</div>}
       <Nav />
       <main className="flex-1 min-w-0 px-4 pb-8 pt-16 md:p-8 max-w-7xl">
         <Routes>
