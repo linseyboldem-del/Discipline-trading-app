@@ -28,6 +28,9 @@ const symList = (s) => String(s || "").split(",").map((x) => x.trim()).filter((x
 
 function userRouter(db) {
   const r = express.Router();
+  // anything that changes orders, positions or alerts: a runaway script or a stolen session cannot spam the broker
+  const mutLimit = require("../middleware/security").rateLimit({ windowMs: 60000, max: 60, key: (q) => q.user?.id || q.ip, name: "order actions" });
+  r.use((req, res, next) => (["POST", "PATCH", "PUT", "DELETE"].includes(req.method) ? mutLimit(req, res, next) : next()));
 
   r.get("/bootstrap", wrap(async (req, res) => res.json({ defaultPairs: DEFAULT_PAIRS, timeframes: TFS })));
 

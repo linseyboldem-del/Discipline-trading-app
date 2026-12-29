@@ -1,0 +1,13 @@
+#!/bin/sh
+# Blocks a commit that contains a .env file or something that looks like a key. Enable once with:
+#   git config core.hooksPath .githooks
+bad=0
+for f in $(git diff --cached --name-only --diff-filter=ACM); do
+  case "$f" in
+    *.env|*/.env|*.pem|*.key|*service_role*) echo "BLOCKED: $f must never be committed."; bad=1;;
+  esac
+done
+if git diff --cached -U0 | grep -E "^\+" | grep -vE "^\+\+\+" | grep -qE "(eyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|SCANNER_INGEST_KEY *= *[A-Za-z0-9]{24,})"; then
+  echo "BLOCKED: the staged changes contain something that looks like a secret key or token."; bad=1
+fi
+[ $bad -eq 0 ] || { echo "Commit stopped. Remove the secret (and rotate it if it was ever pushed)."; exit 1; }

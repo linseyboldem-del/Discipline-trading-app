@@ -52,6 +52,10 @@ MT5_PATH = os.getenv("MT5_PATH", "").strip().strip('"')               # full pat
 MT5_SERVER_CONTAINS = os.getenv("MT5_SERVER_CONTAINS", "").strip().lower()  # refuse any account whose server name lacks this text (e.g. "xm")
 MT5_LOGIN = os.getenv("MT5_LOGIN", "").strip()                          # optional: refuse any account number other than this
 ALLOW_LIVE = os.getenv("ALLOW_LIVE", "") == "1"   # second lock for real-money accounts
+# Local safety limits: they live on YOUR computer, so even a stolen key or a hacked server cannot make the bridge exceed them.
+MAX_LOTS = float(os.getenv("MAX_LOTS", "2.0") or 2.0)                    # refuse any single order bigger than this (raise it in .env when your account grows)
+MAX_OPENS_PER_HOUR = int(os.getenv("MAX_OPENS_PER_HOUR", "30") or 30)    # refuse to open more than this many positions per hour
+_open_times = []
 RETCODE_OK = 10009
 
 
@@ -243,6 +247,19 @@ def execute(m, cmd, acct, now=None):
         return refuse(cmd, "AutoTrading is disabled in MT5. Press the AutoTrading button in the toolbar.")
 
     t = cmd.get("type")
+    if t == "open":
+        try:
+            lots = float(cmd.get("volume"))
+        except (TypeError, ValueError):
+            return refuse(cmd, "Order has no valid volume. Nothing was sent.")
+        if not (lots > 0) or lots > MAX_LOTS:
+            return refuse(cmd, f"Order size {cmd.get('volume')} lots is above the bridge limit of {MAX_LOTS}. Raise MAX_LOTS in python-bridge/.env only if that size is intended.")
+        cutoff = now.timestamp() - 3600
+        while _open_times and _open_times[0] < cutoff:
+            _open_times.pop(0)
+        if len(_open_times) >= MAX_OPENS_PER_HOUR:
+            return refuse(cmd, f"More than {MAX_OPENS_PER_HOUR} orders in an hour. Bridge paused new orders (MAX_OPENS_PER_HOUR in .env).")
+        _open_times.append(now.timestamp())
     try:
         sym = cmd.get("symbol")
         if t == "open":
@@ -329,6 +346,10 @@ def collect_closed(m, tickets):
 def main():
     if not SCANNER_INGEST_KEY:
         raise SystemExit("SCANNER_INGEST_KEY is not set. Add it to python-bridge/.env")
+    if len(SCANNER_INGEST_KEY) < 32 or "change-me" in SCANNER_INGEST_KEY:
+        raise SystemExit("SCANNER_INGEST_KEY is too short or still the example text. Use 40+ random characters (the same value on Render).")
+    if not BACKEND_URL.startswith("https://") and not BACKEND_URL.startswith(("http://localhost", "http://127.0.0.1")):
+        raise SystemExit("BACKEND_URL must start with https:// (a plain http address would send your key in the clear).")
     if mt5 is None:
         raise SystemExit("MetaTrader5 package missing. Run: pip install MetaTrader5")
 
@@ -455,7 +476,9 @@ def main():
                 last_candle = loop_start
 
         except requests.RequestException as e:
-            print(f"[{datetime.now():%H:%M:%S}] push failed: {e}")
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            hint = {401: " (wrong SCANNER_INGEST_KEY: it must match Render exactly)", 503: " (the server rejected its own key setting: set a new strong SCANNER_INGEST_KEY on Render and here)", 429: " (too many wrong keys, wait 10 minutes)"}.get(code, "")
+            print(f"[{datetime.now():%H:%M:%S}] push failed: {e}{hint}")
         except Exception as e:  # keep the bridge alive no matter what
             print(f"[{datetime.now():%H:%M:%S}] error: {e}")
             connected = False

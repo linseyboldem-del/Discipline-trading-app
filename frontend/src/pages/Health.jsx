@@ -43,6 +43,7 @@ export default function Health() {
             <Row s={h.ai.configured ? "ok" : "warn"} title="AI analyst" detail={h.ai.configured ? `${h.ai.provider} · ${h.ai.model} · mode ${h.ai.mode} · ${h.ai.callsLast24h}/${h.ai.maxPerDay} analyses in the last 24 h` : "No AI key set. Add GROQ_API_KEY or GEMINI_API_KEY on Render."} />
             <Row s={h.news.error ? (h.news.events ? "warn" : "bad") : "ok"} title="Economic calendar" detail={h.news.error ? `${h.news.error}` : `${h.news.events} events loaded (${ago(h.news.fetchedAt)}).`} />
             <Row s={h.telegram.botTokenSet && h.telegram.chatIdSet && h.telegram.enabled ? "ok" : "warn"} title="Telegram alerts" detail={`Bot token ${h.telegram.botTokenSet ? "set" : "MISSING on Render"} · chat id ${h.telegram.chatIdSet ? "saved" : "missing in Settings"} · alerts ${h.telegram.enabled ? "on" : "off"}`} />
+            {(h.security || []).map((x) => <Row key={x.id} s={x.level === "ok" ? "ok" : x.level === "bad" ? "bad" : "warn"} title={`Security: ${({ allowlist: "account allowlist", cors: "browser access", key: "bridge key", exec: "execution kill switch" })[x.id] || x.id}`} detail={x.text} />)}
             <div className="pt-3 flex items-center gap-3"><button onClick={tg} className="btn-secondary flex items-center gap-2"><Send size={14} /> Send test alert</button><span className="text-xs text-muted">{msg}</span></div>
           </div>
 

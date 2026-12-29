@@ -38,6 +38,7 @@ router.get("/health", wrap(async (req, res) => {
     ai: { configured: llm.available(), provider: ai.label, model: ai.model, mode: process.env.AI_ANALYST_MODE || "candidate", callsLast24h: aiCalls || 0, maxPerDay: Number(process.env.AI_MAX_CALLS_PER_DAY) || 40 },
     news: { events: feed.events.length, error: feed.error, fetchedAt: feed.at || null },
     telegram: { botTokenSet: !!process.env.TELEGRAM_BOT_TOKEN, chatIdSet: !!cfg?.telegram_chat_id, enabled: !!cfg?.telegram_enabled },
+    security: require("../middleware/security").securityStatus(),
     pairs: perPair,
   });
 }));

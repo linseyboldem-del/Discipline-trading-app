@@ -29,6 +29,7 @@ async function resolve(db, userId) {
   try { const r = await db.from("broker_accounts").select("*").eq("user_id", userId).eq("armed", true); rows = r.data || []; } catch { return { active: false }; }
   const acc = rows[0];
   if (!acc) return { active: false };
+  if (process.env.DISABLE_EXECUTION === "1") return { blocked: "Trade execution is switched off on the server (DISABLE_EXECUTION=1 on Render). Remove it to trade again." };
   const b = bridgeAccount();
   if (!b) return { blocked: "MT5 execution is armed but the bridge is offline. Start the bridge, or disarm MT5 on the Broker page to paper trade." };
   if (b.login !== String(acc.login)) return { blocked: `MT5 is logged into account ${b.login} but ${acc.login} is armed. Switch the MT5 terminal login, or arm the other account.` };
@@ -50,6 +51,7 @@ async function enqueue(db, { userId, positionId, type, payload, relay }) {
 
 // Bridge picks up commands. Also times out stale ones.
 async function claim(db, now = new Date()) {
+  if (process.env.DISABLE_EXECUTION === "1") return [];      // kill switch: nothing already queued reaches the bridge either
   const { data: rows } = await db.from("exec_commands").select("*").in("status", ["pending", "sent"]).order("created_at", { ascending: true });
   const out = [];
   for (const c of rows || []) {
