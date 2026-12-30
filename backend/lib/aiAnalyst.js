@@ -25,13 +25,13 @@ function levels(c, atr) {
   return out;
 }
 
-function buildContext(pair, tf) {
+function buildContext(pair, tf, engineOpts = {}) {
   const entryKey = tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey] || [];
   if (raw.length < 80) throw new Error("Not enough candle history for the AI analyst (need 80+ entry candles).");
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null;
   const atr = atrSeries(c), A = atr[atr.length - 1], last = c[c.length - 1];
   const info = (arr, k) => (arr ? { ...biasOf(arr, k), ema50: r5(ema(arr.map((x) => x.close), 50)) } : null);
-  const engine = analyze(pair, tf, {});
+  const engine = analyze(pair, tf, engineOpts);
   const lines = [];
   lines.push(`PAIR: ${pair}   ENTRY TIMEFRAME: ${entryKey}   LAST CLOSED CANDLE: ${iso(last.time)} (broker server time)   LAST CLOSE: ${r5(last.close)}`);
   lines.push(`ENTRY-TF ATR(14): ${r5(A)}   SESSION NOW: ${getSessionFromServerTime(new Date(tms(last.time)))}`);
@@ -91,7 +91,8 @@ async function callsToday(userId) {
 
 async function analyzeWithClaude(userId, pair, candlesByTf, { trigger = "manual", config = null, force = false } = {}) {
   if (!enabled()) throw new Error("No AI key is set on the server. Add GEMINI_API_KEY or GROQ_API_KEY (both free) in Render → Environment.");
-  const ctx = buildContext(pair, candlesByTf), candleIso = new Date(tms(ctx.last.time)).toISOString();
+  let engineOpts = {}; try { engineOpts = await require("./scannerService").userEngineOpts(userId); } catch { /* default profile */ }
+  const ctx = buildContext(pair, candlesByTf, engineOpts), candleIso = new Date(tms(ctx.last.time)).toISOString();
   if (ctx.engine?.stale) return { skipped: true, reason: ctx.engine.reason }; // weekend / bridge stopped: analysing old candles would mislead
   if (!force) {
     const { data: dup } = await supabaseAdmin.from("ai_analyses").select("id").eq("user_id", userId).eq("pair", pair).eq("candle_time", candleIso).neq("status", "error").limit(1);

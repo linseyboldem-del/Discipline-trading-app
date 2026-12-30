@@ -62,7 +62,7 @@ async function userEntryFrac(userId) {
 
 // engine options for this user: signal profile (Settings) + entry placement
 async function userEngineOpts(userId) {
-  let prof = "strict";
+  let prof = "balanced";
   try { const r = await supabaseAdmin.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); const v = r?.data?.data?.signal_profile; if (["strict", "balanced", "wide"].includes(v)) prof = v; } catch { /* default */ }
   const ef = await userEntryFrac(userId);
   return { ...profileOpts(prof), ...(ef != null ? { entryFrac: ef } : {}), _profile: prof };

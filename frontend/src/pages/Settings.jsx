@@ -307,7 +307,7 @@ export default function Settings() {
 
         <div>
           <label className="label">Signal profile</label>
-          <select className="input max-w-xs" value={["strict", "balanced", "wide"].includes(edgeData.signal_profile) ? edgeData.signal_profile : "strict"} onChange={(e) => saveEntryFrac(e.target.value, "signal_profile")}>
+          <select className="input max-w-xs" value={["strict", "balanced", "wide"].includes(edgeData.signal_profile) ? edgeData.signal_profile : "balanced"} onChange={(e) => saveEntryFrac(e.target.value, "signal_profile")}>
             <option value="strict">Strict (original)</option>
             <option value="balanced">Balanced: more setups, same scoring</option>
             <option value="wide">Wide: most setups, lowest bar</option>

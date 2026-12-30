@@ -4,8 +4,8 @@
 // Use Backtest -> "Compare profiles on all pairs" on your own history to choose; do not trust this table alone.
 const PROFILES = {
   strict:   { label: "Strict (original)", opts: {} },
-  balanced: { label: "Balanced (more setups, same scoring)", opts: { counterTrend: "h4", reclaim: 5, mssMax: 16, sweepWin: 40, maxAway: 6, validBars: 40 } },
-  wide:     { label: "Wide (most setups, lowest bar)", opts: { counterTrend: "on", reclaim: 6, mssMax: 20, sweepWin: 48, maxAway: 7, validBars: 48, minRR: 1.5, minScore: 4 } },
+  balanced: { label: "Balanced (more setups, same scoring)", opts: { counterTrend: "h4", reclaim: 5, mssMax: 16, sweepWin: 40, maxAway: 6, validBars: 40, pullback: true } },
+  wide:     { label: "Wide (most setups, lowest bar)", opts: { counterTrend: "on", reclaim: 6, mssMax: 20, sweepWin: 48, maxAway: 7, validBars: 48, minRR: 1.5, minScore: 4, pullback: true, pbWin: 60, pbLeg: 1.5 } },
 };
 const profileOpts = (name) => ({ ...(PROFILES[name]?.opts || {}) });
 module.exports = { PROFILES, profileOpts };

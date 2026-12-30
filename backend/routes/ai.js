@@ -1,6 +1,6 @@
 const express = require("express");
 const { supabaseAdmin } = require("../db/supabaseAdmin");
-const { loadCandles, userEntryFrac } = require("../lib/scannerService");
+const { loadCandles, userEngineOpts } = require("../lib/scannerService");
 const { analyze, biasOf, atrSeries } = require("../lib/detection/engine");
 const { analyzeWithClaude, enabled } = require("../lib/aiAnalyst");
 const llm = require("../lib/llm");
@@ -32,7 +32,7 @@ router.post("/analyze", wrap(async (req, res) => {
 // POST /api/ai/overview { pairs: [...] } - one instant, free (no AI call) look at many pairs: trend bias, what the rule engine sees,
 // how far price is from the entry, and the latest AI opinion already stored for each pair.
 const dirName = (d) => (d === 1 ? "bullish" : d === -1 ? "bearish" : "mixed");
-async function overviewOne(pair, entryFrac) {
+async function overviewOne(pair, engineOpts) {
   const tf = { M15: await loadCandles(pair, "M15", 450), H4: await loadCandles(pair, "H4", 160), D1: await loadCandles(pair, "D1", 70) };
   if (tf.M15.length < 80 || (tf.H4.length < 30 && tf.D1.length < 12)) {
     mk.touchSymbols([pair]); for (const t of ["D1", "H4", "M15"]) mk.touchCandles(pair, t);
@@ -41,21 +41,21 @@ async function overviewOne(pair, entryFrac) {
   const closed = tf.M15.slice(0, -1), atrA = atrSeries(closed), atr = atrA[atrA.length - 1], price = tf.M15[tf.M15.length - 1].close;
   const d1 = tf.D1.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4.length > 30 ? tf.H4.slice(0, -1) : null;
   const bias = { d1: d1 ? dirName(biasOf(d1, 2).dir) : null, h4: h4 ? dirName(biasOf(h4, 3).dir) : null };
-  const e = analyze(pair, tf, entryFrac != null ? { entryFrac } : {});
-  const engine = e.skipped ? { skipped: true, stale: !!e.stale, reason: e.reason } : {
+  const e = analyze(pair, tf, engineOpts || {});
+  const engine = e.skipped ? { skipped: true, stale: !!e.stale, reason: e.reason, funnel: e.funnel || null } : {
     skipped: false, direction: e.direction, grade: e.grade, state: e.state, model: e.model, session: e.session, score: e.reasoning?.score ?? null,
     entry: e.entry, stopLoss: e.stopLoss, takeProfit: e.takeProfit, plannedRR: e.plannedRR, awayATR: atr ? Number((Math.abs(e.entry - price) / atr).toFixed(1)) : null,
     zone: e.plan?.zone || null, zoneType: e.plan?.zoneType || null, tp1: e.plan?.tp1?.price ?? null, tp2: e.plan?.tp2?.price ?? null, tp3: e.plan?.tp3?.price ?? null,
   };
-  return { pair, ready: true, price, atr: atr ?? null, bias, engine };
+  return { pair, ready: true, price, atr: atr ?? null, bias, engine, profile: engineOpts?._profile || null };
 }
 router.post("/overview", wrap(async (req, res) => {
   const pairs = [...new Set((Array.isArray(req.body?.pairs) ? req.body.pairs : []).map((x) => String(x).trim()).filter((p) => /^[A-Za-z0-9._#&-]{2,24}$/.test(p)))].slice(0, 40);
   if (!pairs.length) throw new Error("Pick at least one pair.");
-  const entryFrac = await userEntryFrac(req.user.id);
+  const engineOpts = await userEngineOpts(req.user.id);
   const rows = new Array(pairs.length); let next = 0;
   await Promise.all(Array.from({ length: Math.min(4, pairs.length) }, async () => {
-    while (next < pairs.length) { const i = next++; try { rows[i] = await overviewOne(pairs[i], entryFrac); } catch (e) { rows[i] = { pair: pairs[i], ready: false, note: e.message || String(e) }; } }
+    while (next < pairs.length) { const i = next++; try { rows[i] = await overviewOne(pairs[i], engineOpts); } catch (e) { rows[i] = { pair: pairs[i], ready: false, note: e.message || String(e) }; } }
   }));
   const { data: ai } = await supabaseAdmin.from("ai_analyses").select("pair, verdict, status, confidence, summary, entry, stop_loss, tp1, tp2, planned_rr, created_at").eq("user_id", req.user.id).in("pair", pairs).neq("status", "error").order("created_at", { ascending: false }).limit(400);
   const lastAi = {}; for (const a of ai || []) if (!lastAi[a.pair]) lastAi[a.pair] = a;

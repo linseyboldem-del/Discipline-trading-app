@@ -29,7 +29,7 @@ export default function Backtest() {
   const [step, setStep] = useState(4);
   const [costAtr, setCostAtr] = useState(0.06);
   const [entryFrac, setEntryFrac] = useState(0.5);
-  const [profile, setProfile] = useState("strict");
+  const [profile, setProfile] = useState("balanced");
   const [cmp, setCmp] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");

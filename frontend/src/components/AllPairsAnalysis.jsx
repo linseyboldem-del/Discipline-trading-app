@@ -22,7 +22,7 @@ export default function AllPairsAnalysis({ status, onAnalysed }) {
   const [at, setAt] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [scope, setScope] = useState("setups");
+  const [scope, setScope] = useState("all");
   const [prog, setProg] = useState(null);
   const [note, setNote] = useState("");
   const [only, setOnly] = useState(false);
@@ -98,7 +98,7 @@ export default function AllPairsAnalysis({ status, onAnalysed }) {
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-[240px] flex-1 max-w-sm"><PairPicker buttonLabel="Add" exclude={choices} placeholder="Add another symbol..." onPick={(s) => { setExtra((e) => [...e, s]); setSel((x) => new Set([...x, s])); }} /></div>
           <button onClick={() => scanAll()} disabled={busy || !sel.size} className="btn-primary flex items-center gap-2"><ScanSearch size={16} className={busy ? "animate-pulse" : ""} /> {busy ? "Scanning…" : `Scan ${sel.size} pair${sel.size === 1 ? "" : "s"} now`}</button>
-          <button onClick={() => scanAll(true)} disabled={busy || !!prog || !sel.size || !status?.configured} className="btn-secondary flex items-center gap-2" title="Scans, then asks the AI for a FRESH opinion on the pairs chosen in the 'Ask the AI about' box. Uses your daily AI allowance."><Sparkles size={15} /> Scan + fresh AI</button>
+          <button onClick={() => scanAll(true)} disabled={busy || !!prog || !sel.size || !status?.configured} className="btn-secondary flex items-center gap-2" title="Scans, then asks the AI for a FRESH opinion on the pairs chosen in the 'Ask the AI about' box. Uses your daily AI allowance."><Sparkles size={15} /> Scan + AI on all pairs</button>
           <label className="flex items-center gap-1 text-xs pb-2"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Live: rescan every minute</label>
         </div>
         <p className="text-xs text-muted">The scan is instant and free and always uses the latest prices: it reads each pair's trend and runs the rule engine. The 'Saved AI opinion' column is the last time the AI was asked (not updated by a scan, because free AI plans allow a limited number of analyses per day). Use 'Scan + fresh AI' or 'Ask AI' to refresh it.</p>
@@ -120,8 +120,8 @@ export default function AllPairsAnalysis({ status, onAnalysed }) {
             <Sparkles size={16} className="text-gold" />
             <span>Ask the AI about</span>
             <select className="input" style={{ width: "auto" }} value={scope} onChange={(e) => setScope(e.target.value)}>
-              <option value="setups">pairs with a rule setup ({withSetup.length})</option>
               <option value="all">every pair read ({ready.length})</option>
+              <option value="setups">only pairs with a rule setup ({withSetup.length})</option>
             </select>
             {prog ? (
               <>
@@ -152,7 +152,7 @@ export default function AllPairsAnalysis({ status, onAnalysed }) {
                       {!r.ready ? <td colSpan={5} className="text-muted">{r.note}</td> : (<>
                         <td><span className={biasTone(r.bias.d1)}>D {r.bias.d1 || "—"}</span><br /><span className={biasTone(r.bias.h4)}>H4 {r.bias.h4 || "—"}</span></td>
                         <td>{e.skipped
-                          ? <span className="text-muted" title={e.reason}>{e.stale ? "Market closed / data not live" : "No setup"}</span>
+                          ? <><span className="text-muted" title={e.reason}>{e.stale ? "Market closed / data not live" : "No setup"}</span><p className="text-xs text-muted" style={{ maxWidth: 230 }}>{String(e.reason || "").slice(0, 110)}{e.funnel ? ` · ${e.funnel.sweeps} sweeps → ${e.funnel.mss} shifts${e.funnel.pbBreaks ? ` · ${e.funnel.pbBreaks} trend breaks` : ""} → ${e.funnel.alive + (e.funnel.pbAlive || 0)} live` : ""}</p></>
                           : <><b className={dir === "long" ? "text-good" : "text-bad"}>{dir === "long" ? "BUY" : "SELL"} · {e.grade}</b><p className="text-xs text-muted">{STATE[e.state] || e.state} · score {e.score ?? "—"}/11</p></>}</td>
                         <td>{e.skipped ? "—" : <>{num(e.entry)}<p className="text-xs text-muted">{e.awayATR} ATR from price</p></>}</td>
                         <td>{e.skipped ? "—" : <>{num(e.stopLoss)} · {num(e.takeProfit)}<p className="text-xs text-muted">{e.plannedRR}R to TP2</p></>}</td>

@@ -141,6 +141,70 @@ function buildSetups(ctx, dir) {
   return res;
 }
 
+// ── Model 2: TREND PULLBACK (no sweep needed) ───────────────────────────────────────────────────────────────
+// With the Daily/H4 trend: price breaks the last swing with displacement (a BOS), leaves a Fair Value Gap / order block,
+// then we wait with a limit order in that zone. Stop beyond the origin of the leg, targets = next liquidity, same lifecycle gates.
+function buildPullbacks(ctx, dir) {
+  const { c, atr, n, o, fun } = ctx, last = n - 1, A = atr[last], res = [];
+  const piv = pivots(c, 2), refs = dir === 1 ? piv.hi : piv.lo;
+  for (let q = last - 1; q >= Math.max(last - o.pbWin, 14); q--) {
+    const ref = refs.filter((x) => x.i <= q - 3 && x.i >= q - 30).slice(-1)[0]; if (!ref) continue;
+    if (dir === 1 ? c[q].close <= ref.price : c[q].close >= ref.price) continue;
+    let first = true; for (let j = ref.i + 1; j < q; j++) if (dir === 1 ? c[j].close > ref.price : c[j].close < ref.price) { first = false; break; }
+    if (!first) continue;
+    fun.pbBreaks++;
+    let org = q; for (let j = q; j >= Math.max(0, q - 10); j--) if (dir === 1 ? c[j].low < c[org].low : c[j].high > c[org].high) org = j;
+    let top = dir === 1 ? -Infinity : Infinity; for (let j = q; j <= Math.min(q + 2, last); j++) top = dir === 1 ? Math.max(top, c[j].high) : Math.min(top, c[j].low);
+    const leg = dir === 1 ? top - c[org].low : c[org].high - top; if (leg < A * o.pbLeg) continue;
+    let strong = false; for (let j = org + 1; j <= q; j++) if (Math.abs(c[j].close - c[j].open) >= A * 0.9 && (dir === 1 ? c[j].close > c[j].open : c[j].close < c[j].open)) strong = true;
+    const disp = strong || leg >= A * 2.5;
+    const fvgs = findFvgs(c, org, q + 1, dir, A).filter((g) => (dir === -1 ? c.slice(g.i + 2).every((x) => x.close <= g.hi) : c.slice(g.i + 2).every((x) => x.close >= g.lo)));
+    const fvg = fvgs.sort((a, b) => b.hi - b.lo - (a.hi - a.lo))[0] || null, ob = findOb(c, org, dir);
+    if (!fvg && !ob) continue; if (!fvg && !disp) continue;
+    fun.pbZones++;
+    let zone, unicorn = false;
+    if (fvg && ob && fvg.lo <= ob.hi && ob.lo <= fvg.hi && Math.min(fvg.hi, ob.hi) - Math.max(fvg.lo, ob.lo) >= A * 0.1) { zone = { lo: Math.max(fvg.lo, ob.lo), hi: Math.min(fvg.hi, ob.hi), type: "FVG + OB overlap" }; unicorn = true; }
+    else if (fvg) zone = { lo: fvg.lo, hi: fvg.hi, type: "Fair Value Gap" }; else zone = { lo: ob.lo, hi: ob.hi, type: "Order Block" };
+    if (zone.hi - zone.lo > A * 2.5) zone = dir === -1 ? { ...zone, hi: zone.lo + A * 2.5 } : { ...zone, lo: zone.hi - A * 2.5 };
+    const fr = Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
+    const entry = dir === -1 ? zone.lo + fr * (zone.hi - zone.lo) : zone.hi - fr * (zone.hi - zone.lo);
+    const buf = Math.max(A * o.slBuf, 0), orgPx = dir === 1 ? c[org].low : c[org].high;
+    let sl = dir === 1 ? Math.min(orgPx, zone.lo) - buf : Math.max(orgPx, zone.hi) + buf, risk = Math.abs(sl - entry);
+    if (risk > A * o.maxRisk) { sl = dir === 1 ? zone.lo - buf : zone.hi + buf; risk = Math.abs(sl - entry); }
+    if (risk < A * o.minRisk) { risk = A * o.minRisk; sl = entry - dir * risk; }
+    if (risk > A * o.maxRisk) { res.push({ rejected: `stop too wide (${(risk / A).toFixed(1)} ATR)` }); continue; }
+    if (entry === c[last].close) continue;
+    let fillIdx = -1, dead = null; const fb = A * 0.03;
+    for (let k = q + 1; k <= last; k++) {
+      const hitSL = dir === -1 ? c[k].high >= sl : c[k].low <= sl;
+      if (fillIdx < 0) { if (hitSL) { dead = "stop level hit before the entry filled"; break; } if (dir === -1 ? c[k].close > zone.hi + A * 0.05 : c[k].close < zone.lo - A * 0.05) { dead = "closed through the zone before filling"; break; } if (dir === -1 ? c[k].high >= entry + fb : c[k].low <= entry - fb) fillIdx = k; else if (dir === -1 ? c[k].low <= entry - risk : c[k].high >= entry + risk) { dead = "price already ran to 1R without coming back to the entry (missed move)"; break; } }
+      if (fillIdx >= 0) { if (hitSL) { dead = "stopped out after the fill"; break; } if (dir === -1 ? c[k].low <= entry - risk : c[k].high >= entry + risk) { dead = "TP1 already reached — setup used"; break; } }
+    }
+    if (dead) { res.push({ rejected: dead }); continue; }
+    if (last - q > o.validBars) { res.push({ rejected: "plan is too old" }); continue; }
+    const state = fillIdx >= 0 ? (last - fillIdx <= 3 ? "active" : null) : "pending";
+    if (!state) { res.push({ rejected: "filled earlier and running — not a new entry" }); continue; }
+    if (state === "pending" && Math.abs(entry - c[last].close) > A * o.maxAway) { res.push({ rejected: "price is too far from the entry zone" }); continue; }
+    fun.pbAlive++;
+    res.push({ model: "pullback", dir, pool: { i: -999, kind: "bos", price: ref.price, side: dir === 1 ? "buy" : "sell" }, sweepIdx: org, reclaimIdx: q, extPx: orgPx, ref, mssIdx: q, disp, zone, unicorn, fvg: !!fvg, ob: !!ob, entry, sl, risk, state, fillIdx });
+  }
+  return res;
+}
+
+function gradeOfPullback(ctx, s, tg, biasInfo) {
+  const minScore = ctx.o.minScore ?? 5, { c } = ctx, pts = []; let score = 0;
+  const add = (p, t) => { score += p; pts.push(`+${p} ${t}`); };
+  add(s.disp ? 2 : 1, s.disp ? "break of structure with strong displacement" : "break of structure (weak displacement)");
+  if (s.unicorn) add(2, "FVG and order block overlap (unicorn zone)"); else add(1, `${s.zone.type} left by the impulse`);
+  if (biasInfo.d1 === s.dir) add(2, "Daily trend agrees"); if (biasInfo.h4 === s.dir) add(1, "H4 trend agrees");
+  if (biasInfo.discount) add(1, s.dir === 1 ? "entry in the discount half of the H4 range" : "entry in the premium half of the H4 range");
+  const sess = getSessionFromServerTime(new Date(tms(c[s.mssIdx].time)));
+  if (KILL.includes(sess)) add(1, `break inside the ${sess.replace("_", " ").toUpperCase()} kill zone`);
+  if (tg.tp2.rr >= 3) add(1, `target ${tg.tp2.rr.toFixed(1)}R away`);
+  const grade = score >= 7 ? "B" : score >= minScore ? "C" : null; // continuation entries are capped at B: they carry no sweep
+  return { score, grade, pts, session: sess };
+}
+
 // next liquidity beyond the entry in the trade direction → TP2 / TP3
 function targets(ctx, s) {
   const { c, atr, n, o, h4, d1 } = ctx, A = atr[n - 1], dir = s.dir, side = dir === -1 ? "sell" : "buy", out = [];
@@ -194,7 +258,7 @@ function staleReason(c, tfSec, now) {
 
 const fr_of = (o) => Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
 function analyze(pair, tf, opts = {}) {
-  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, ...opts };
+  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, pullback: false, pbWin: 40, pbLeg: 1.8, ...opts };
   const entryKey = tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey];
   if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
@@ -202,7 +266,7 @@ function analyze(pair, tf, opts = {}) {
   { const why = staleReason(c, TF_SEC[entryKey], opts.skipStale ? "skip" : (opts.now ?? Date.now())); if (why) return { pair, skipped: true, stale: true, reason: why }; }
   const atr = atrSeries(c), n = c.length; if (atr[n - 1] == null) return { pair, skipped: true, reason: "Not enough candles for ATR" };
   const bD = d1 ? biasOf(d1, 2) : { dir: 0, structure: "n/a", note: "no D1 data" }, b4 = h4 ? biasOf(h4, 3) : { dir: 0, structure: "n/a", note: "no H4 data" };
-  const fun = { pools: 0, sweeps: 0, reclaimed: 0, mss: 0, zones: 0, planned: 0, alive: 0, graded: 0, blockedByDaily: 0 };
+  const fun = { pools: 0, sweeps: 0, reclaimed: 0, mss: 0, zones: 0, planned: 0, alive: 0, graded: 0, blockedByDaily: 0, pbBreaks: 0, pbZones: 0, pbAlive: 0 };
   const pools = buildPools(c, atr[n - 1], d1), ctx = { c, atr, n, o, pools, h4, d1, fun }; fun.pools = pools.length;
   const rangeSrc = h4 ? h4.slice(-60) : d1.slice(-20), rHi = Math.max(...rangeSrc.map((x) => x.high)), rLo = Math.min(...rangeSrc.map((x) => x.low)), rMid = (rHi + rLo) / 2;
   const rejects = []; let best = null;
@@ -220,7 +284,19 @@ function analyze(pair, tf, opts = {}) {
       const cand = { s, tg, g: { ...g, grade }, bias, dir, counter };
       if (!best || cand.g.score > best.g.score || (cand.g.score === best.g.score && cand.s.mssIdx > best.s.mssIdx)) best = cand;
     }
+    if (o.pullback && (bD.dir === dir || (bD.dir === 0 && b4.dir === dir))) { // model 2: only with the trend
+      for (const s of buildPullbacks(ctx, dir)) {
+        if (s.rejected) { rejects.push(s.rejected); continue; }
+        const tg = targets(ctx, s); if (tg.rejected) { rejects.push(tg.rejected); continue; }
+        const bias = { d1: bD.dir, h4: b4.dir, discount: dir === 1 ? s.entry < rMid : s.entry > rMid };
+        const g = gradeOfPullback(ctx, s, tg, bias); if (!g.grade) { rejects.push(`score ${g.score} below ${o.minScore}`); continue; }
+        fun.graded++;
+        const cand = { s, tg, g, bias, dir, counter: false };
+        if (!best || cand.g.score > best.g.score || (cand.g.score === best.g.score && cand.s.mssIdx > best.s.mssIdx)) best = cand;
+      }
+    }
   }
+  { const tally = {}; for (const r of rejects) { const k = String(r).replace(/\(.*?\)/g, "").replace(/[0-9.]+/g, "#").trim(); tally[k] = (tally[k] || 0) + 1; } fun.rej = tally; }
   if (!best) return { pair, skipped: true, reason: rejects.length ? [...new Set(rejects)].slice(0, 3).join("; ") : "No sweep + structure shift + zone setup in the last " + o.sweepWin + " candles", details: { bias: { d1: bD.note, h4: b4.note } }, funnel: fun };
 
   const { s, tg, g } = best, dirTxt = s.dir === 1 ? "bullish" : "bearish", rr2 = Math.abs(tg.tp2.price - s.entry) / s.risk;
@@ -233,18 +309,18 @@ function analyze(pair, tf, opts = {}) {
   const reasoning = {
     htfBias: { direction: bD.dir === 1 ? "bullish" : bD.dir === -1 ? "bearish" : b4.dir === 1 ? "bullish" : b4.dir === -1 ? "bearish" : "ranging", basis: `Daily: ${bD.note}. H4: ${b4.note}.` },
     session: { name: g.session, inKillZone: KILL.includes(g.session) },
-    structureShift: { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the sweep, a candle closed ${s.dir === -1 ? "below" : "above"} the last internal swing at ${f(s.ref.price)} ${s.disp ? "with strong displacement" : "(weak displacement)"}.` },
-    liquiditySweep: { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
+    structureShift: s.model === "pullback" ? { type: "BOS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `Price closed ${s.dir === -1 ? "below" : "above"} the swing at ${f(s.ref.price)} with the trend${s.disp ? " and strong displacement" : ""}; waiting for the pullback into the zone.` } : { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the sweep, a candle closed ${s.dir === -1 ? "below" : "above"} the last internal swing at ${f(s.ref.price)} ${s.disp ? "with strong displacement" : "(weak displacement)"}.` },
+    liquiditySweep: s.model === "pullback" ? null : { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
     orderBlock: s.ob ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Order block at the origin of the move.` } : null,
     fvg: s.fvg ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Fair value gap left by the displacement leg.` } : null,
     breaker: null,
     riskReward: { planned: Number(rr2.toFixed(2)), minimumRequired: o.minRR, meetsMinimum: rr2 >= o.minRR },
     plan, score: g.score, scorePoints: g.pts, counterTrend: !!best.counter,
     lifecycle: { state: s.state, createdAt: new Date().toISOString(), notified: {} },
-    gradeExplanation: `Grade ${g.grade} · score ${g.score}/11. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
+    gradeExplanation: `${s.model === "pullback" ? "Trend pullback · " : ""}Grade ${g.grade} · score ${g.score}/11. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
   };
   return {
-    pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
+    pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.model === "pullback" ? "pullback" : s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
     entry: tidy(s.entry), stopLoss: tidy(s.sl), takeProfit: tidy(tg.tp2.price), plannedRR: Number(rr2.toFixed(2)),
     confluences: g.pts.map((x) => x.replace(/^\+\d+ /, "")).concat([`Limit entry ${tidy(s.entry)} in ${s.zone.type} ${tidy(s.zone.lo)}–${tidy(s.zone.hi)}`, `TP1 ${plan.tp1.price} (1R) · TP2 ${plan.tp2.price} (${plan.tp2.rr}R, ${plan.tp2.basis})${plan.tp3 ? ` · TP3 ${plan.tp3.price} (${plan.tp3.rr}R)` : ""}`]),
     reasoning, funnel: fun, candleTime: tms(c[s.mssIdx].time), state: s.state, plan, atr: atr[n - 1], lastCandleTime: lastT,
