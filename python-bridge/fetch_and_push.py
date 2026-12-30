@@ -42,8 +42,12 @@ TICK_SECONDS = 2
 CANDLE_SECONDS = 15
 SPEC_SECONDS = 300
 CATALOG_SECONDS = 600
-BACKFILL_CANDLES = 3000  # first pass per symbol/timeframe (deep history for indicators)
-BACKFILL_M15 = int(os.getenv("BACKFILL_M15", "15000"))  # ~5 months of M15 so the Backtest has enough trades to mean something
+# After a restart the database already holds the history, so the first pass only fills the gap.
+# Set FULL_BACKFILL=1 in .env once to upload deep history (a new pair, or an empty database).
+FULL_BACKFILL = os.getenv("FULL_BACKFILL", "0") == "1"
+BACKFILL_CANDLES = 3000 if FULL_BACKFILL else 600
+BACKFILL_M15 = int(os.getenv("BACKFILL_M15", "15000" if FULL_BACKFILL else "1500"))  # full run: ~5 months of M15 for the Backtest
+CHUNKS_PER_LOOP = 3      # candle uploads per loop, so live prices keep flowing during an upload
 LIVE_CANDLES = 3         # every later pass
 MAX_STREAM = 60
 SELECT_RETRY_SECONDS = 30
@@ -369,6 +373,8 @@ def main():
     last_spec = last_candle = last_catalog = 0.0
     last_news = -99999.0
     printed_ok = False
+    queue = []          # candle chunks waiting to be uploaded
+    queue_total = 0
 
     while True:
         loop_start = time.time()
@@ -462,18 +468,23 @@ def main():
                     print(f"[{datetime.now():%H:%M:%S}] economic calendar pushed: {n} events")
                 last_news = loop_start
 
-            if loop_start - last_candle >= CANDLE_SECONDS:
+            if not queue and loop_start - last_candle >= CANDLE_SECONDS:
                 wanted = {(p, tf) for p in core for tf in TIMEFRAMES}
                 wanted |= {(c["pair"], c["timeframe"]) for c in want.get("candles", [])}
                 batch = collect_candles(mt5, sorted(wanted), lambda p, tf: LIVE_CANDLES if (p, tf) in backfilled else (BACKFILL_M15 if tf == "M15" else BACKFILL_CANDLES))
-                total = 0
-                for part in chunk_batch(batch):
-                    total += post(session, "/api/terminal/ingest/candles", {"batch": part}, timeout=60).get("ingested", 0)
+                queue = list(chunk_batch(batch))
+                queue_total = 0
                 for item in batch:
                     backfilled.add((item["pair"], item["timeframe"]))
-                if total > 50:
-                    print(f"[{datetime.now():%H:%M:%S}] candles pushed: {total}")
                 last_candle = loop_start
+            sent_now = 0
+            while queue and sent_now < CHUNKS_PER_LOOP:
+                part = queue[0]
+                queue_total += post(session, "/api/terminal/ingest/candles", {"batch": part}, timeout=60).get("ingested", 0)
+                queue.pop(0)
+                sent_now += 1
+                if not queue and queue_total > 50:
+                    print(f"[{datetime.now():%H:%M:%S}] candles pushed: {queue_total}")
 
         except requests.RequestException as e:
             code = getattr(getattr(e, "response", None), "status_code", None)
