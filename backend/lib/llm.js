@@ -52,8 +52,18 @@ async function post(url, headers, body) {
   } finally { clearTimeout(t); }
 }
 
-async function complete({ system, user, maxTokens = 1200, json = true }) {
-  const provider = pick(); if (!provider) throw new Error("No AI key set. Add GEMINI_API_KEY (free) or GROQ_API_KEY (free) on Render.");
+// When one free provider's quota is used up, try the next provider that has a key (add GEMINI_API_KEY as a second free pool).
+async function complete(args) {
+  const first = pick(); if (!first) throw new Error("No AI key set. Add GEMINI_API_KEY (free) or GROQ_API_KEY (free) on Render.");
+  const order = [first, ...["gemini", "groq", "openrouter"].filter((p) => p !== first && process.env[PROVIDERS[p].key])];
+  let lastErr;
+  for (const p of order) {
+    try { return await completeWith(p, args); }
+    catch (e) { lastErr = e; if (!/quota|rate limit|429|overloaded|503/i.test(e.message)) throw e; }
+  }
+  throw lastErr;
+}
+async function completeWith(provider, { system, user, maxTokens = 1200, json = true }) {
   const key = process.env[PROVIDERS[provider].key];
   if (provider !== "anthropic" && !process.env.AI_ANALYST_MODEL) {
     const models = [...(await discover(provider, key))];
