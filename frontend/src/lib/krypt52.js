@@ -159,6 +159,8 @@ export function krypt52(bars, p, ctx) {
   const A = (i) => atrA[i] ?? (bars[i].high - bars[i].low);
   const confl = (px, i) => { const a = A(i) * 0.5; return Object.values(htfLv).some((l) => l.some((v) => v != null && Math.abs(px - v) < a)); };
   const quality = (disp, bodyPct, conf) => Math.round(Math.min(Math.min(disp / 3, 1) * 40 + Math.min(bodyPct / 0.7, 1) * 25 + 15 + (conf ? 15 : 0), 100));
+  const hasVol = bars.slice(-50).some((b) => b.volume > 0);
+  const avgVol = (i) => { let q = 0, c = 0; for (let j = Math.max(0, i - 20); j < i; j++) { q += bars[j].volume || 0; c++; } return c ? q / c : 0; };
   const zs = [];
   const mkOB = (bull, brk, from, internal) => {                       // brk = bar of the break, from = pivot bar
     const lo = Math.max(from, brk - p.obLook * 3); let ext = lo;
@@ -191,6 +193,11 @@ export function krypt52(bars, p, ctx) {
     else if (c.high < a.low && a.low - c.high >= minSz) g = { bull: false, top: a.low, bottom: c.high };
     if (!g) continue;
     const bd = Math.abs(mid.close - mid.open);
+    if (p.fvgDisp) {                                                   // "Require Displacement (Vol)"
+      const bp = bd / (mid.high - mid.low + 1e-10);
+      const ok = hasVol ? mid.volume > avgVol(i - 1) * 1.3 && bd > A(i - 1) * 0.5 : bd > A(i - 1) * 1.0 && bp > 0.45;   // no volume feed: use a price-based proxy
+      if (!ok) continue;
+    }
     zs.push({ ...g, fvg: true, i0: i - 1, q: quality(bd / A(i - 1), bd / (mid.high - mid.low + 1e-10), confl(g.top, i) || confl(g.bottom, i)), end: null, from: i });
   }
   // mitigation (full close through) and inversion
@@ -227,6 +234,7 @@ export function krypt52(bars, p, ctx) {
     ["Killzone", act.length ? act.join(", ") : "None", act.length ? "#22D3EE" : "#64748B"],
     ["HTF Levels", p.showHtf ? `ON — ${Object.keys(lvlCount).join("/") || "no HTF data"}` : "OFF", "#F59E0B"],
     ["In OB", `${nOb(true)} bull / ${nOb(false)} bear`, N], ["In FVG", `${nFv(true)} bull / ${nFv(false)} bear`, N],
+    ["Vol Feed", hasVol ? "Tick volume" : "⚠ none — price proxy", hasVol ? G : "#F59E0B"], ["FVG Filter", p.fvgDisp ? "Displacement ON" : "OFF", p.fvgDisp ? "#F59E0B" : N],
     ["Broker clock", `UTC+${off / 3600}`, N],
   ] };
 
