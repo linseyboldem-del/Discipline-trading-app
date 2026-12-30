@@ -180,10 +180,21 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
   useEffect(() => {
     const last = lastBarRef.current, series = seriesRef.current;
     if (!quote || !last || !series) return;
+    // When a new candle period has started but the bridge has not delivered that candle yet, open it here from the live tick
+    // (the real candle replaces it on the next poll) so the chart never sits a candle behind the price.
+    const per = TF_SEC[timeframe], qt = Number(quote.time);
+    const bucket = per && qt > 0 ? Math.floor(qt / per) * per : 0;
+    const arr = barsRef.current;
+    if (bucket > last.time) {
+      const nb = { time: bucket, open: quote.bid, high: quote.bid, low: quote.bid, close: quote.bid };
+      series.update(nb);
+      lastBarRef.current = nb;
+      arr.push(nb);
+      return;
+    }
     const bar = { ...last, high: Math.max(last.high, quote.bid), low: Math.min(last.low, quote.bid), close: quote.bid };
     series.update(bar);
     lastBarRef.current = bar;
-    const arr = barsRef.current;
     if (arr.length && arr[arr.length - 1].time === bar.time) arr[arr.length - 1] = bar;
   }, [quote?.bid]);
 
