@@ -59,7 +59,7 @@ function runs(bars, off, from, to) {
   return out;
 }
 
-export function krypt52(bars, p) {
+export function krypt52(bars, p, ctx) {
   const out = EMPTY(), n = bars.length; if (n < 30) return out;
   const tf = (() => { const d = []; for (let i = Math.max(1, n - 60); i < n; i++) { const x = bars[i].time - bars[i - 1].time; if (x > 0) d.push(x); } d.sort((a, b) => a - b); return d.length ? d[Math.floor(d.length / 2)] : 900; })();
   const intraday = tf <= 3600 * 4;
@@ -74,7 +74,7 @@ export function krypt52(bars, p) {
       for (const r of runs(bars, off, s.from, s.to)) {
         const t1 = bars[r.i0].time; if (t1 < keepFrom) continue;
         const live = r.i1 === n - 1, t2 = live ? null : bars[r.i1].time + tf;
-        out.zones.push({ t1, t2, top: r.h, bottom: r.l, color: s.color, fill: 0.07, stroke: 0.4, label: s.name });
+        out.zones.push({ t1, t2, top: r.h, bottom: r.l, color: s.color, fill: 0.07, stroke: 0.4, label: s.name, ly: 0 });
         if (p.showHL) {
           const mid = (r.h + r.l) / 2, e = (live ? tEnd : bars[r.i1].time) + ext;
           out.segments.push({ t1: bars[r.i1].time, t2: e, price: r.h, color: s.color, style: 3, opacity: 0.55 });
@@ -89,7 +89,7 @@ export function krypt52(bars, p) {
       for (const r of runs(bars, off, k.from, k.to)) {
         const t1 = bars[r.i0].time; if (t1 < keepFrom) continue;
         const live = r.i1 === n - 1, t2 = live ? null : bars[r.i1].time + tf;
-        out.zones.push({ t1, t2, top: r.h, bottom: r.l, color: k.color, fill: k.entry ? 0.2 : 0.12, stroke: k.entry ? 0.95 : 0.7, label: k.name });
+        out.zones.push({ t1, t2, top: r.h, bottom: r.l, color: k.color, fill: k.entry ? 0.2 : 0.12, stroke: k.entry ? 0.95 : 0.7, label: k.name, ly: k.entry ? 24 : 12 });
       }
     }
   }
@@ -133,9 +133,44 @@ export function krypt52(bars, p) {
     const px = bars[n - 1].close; pdTxt = px > mid ? "Premium (" + Math.round(((px - lo) / (hi - lo)) * 100) + "%)" : "Discount (" + Math.round(((px - lo) / (hi - lo)) * 100) + "%)";
   }
 
-  // note shown in the dashboard-free summary line (fed to the chart as a text label at the right edge)
-  const nowU = tEnd - off, m = Math.floor((nowU % DAY) / 60);
+  const nowU0 = tEnd - off, m = Math.floor((nowU0 % DAY) / 60);
   const act = KILLZONES.filter((k) => m >= k.from && m < k.to).map((k) => k.name.replace("★ ", ""));
+
+  // ── HTF key levels (Pine S4b): last 20 completed HTF candles' high/low + last 5/5 pivot high/low, drawn to the right ──
+  const HT = [[3600, "H1", "#FCD34D"], [14400, "H4", "#FB923C"], [86400, "D", "#F87171"]], lvlCount = {};
+  const htfBiasOf = {};
+  for (const [secs, nm, col] of HT) {
+    const ext2 = ctx?.htf?.[secs]; if (!ext2 || ext2.length < 30) continue;
+    const done = ext2.slice(0, -1);                                  // drop the candle still forming
+    const last20 = done.slice(-20), hi = Math.max(...last20.map((b) => b.high)), lo = Math.min(...last20.map((b) => b.low));
+    const pH = pivots(done.map((b) => b.high), 5, true).filter((v) => v != null).pop(), pL = pivots(done.map((b) => b.low), 5, false).filter((v) => v != null).pop();
+    const k = 2 / 51; let e = done[0].close; for (const b of done) e = b.close * k + e * (1 - k);
+    htfBiasOf[nm] = done[done.length - 1].close > e ? 1 : -1;
+    if (p.showHtf) {
+      const t1 = tEnd - 20 * tf, push = (price, tag, style) => { if (price != null) out.segments.push({ t1, t2: null, price, color: col, style, opacity: 0.9, text: nm + " " + tag, tcol: col }); };
+      push(hi, "High", 2); push(lo, "Low", 2); push(pH, "PH", 3); push(pL, "PL", 3);
+      lvlCount[nm] = 1;
+    }
+  }
+  const ar = (v) => (v > 0 ? "▲" : v < 0 ? "▼" : "–"), G = "#22C55E", R = "#EF4444", N = "#94A3B8";
+  const dd = htfBiasOf.D, h4 = htfBiasOf.H4, h1 = htfBiasOf.H1;
+  const known = [dd, h4, h1].filter((v) => v != null);
+  const bull = known.length && known.every((v) => v > 0), bear = known.length && known.every((v) => v < 0);
+  let dzone = "–", dcol = N; const dB = ctx?.htf?.[86400];
+  if (dB && dB.length > 22) { const s = dB.slice(-21, -1), hi = Math.max(...s.map((b) => b.high)), lo = Math.min(...s.map((b) => b.low)), px = bars[n - 1].close, mid = (hi + lo) / 2, band = (hi - lo) * 0.05; dzone = Math.abs(px - mid) <= band ? "EQUILIBRIUM" : px > mid ? "Daily PREMIUM ▲" : "Daily DISCOUNT ▼"; dcol = dzone.includes("PREMIUM") ? R : dzone.includes("DISCOUNT") ? G : N; }
+  out.panel = { title: "KRYPT v5.2 · structure", rows: [
+    ["HTF Bias", bull ? "BULLISH" : bear ? "BEARISH" : "MIXED", bull ? G : bear ? R : N],
+    ["D / H4 / H1", `D${ar(dd)}  H4${ar(h4)}  H1${ar(h1)}`, "#E5E7EB"],
+    ["Daily Zone", dzone, dcol],
+    ["Swing", trend ? "Bullish ▲" : "Bearish ▼", trend ? G : R],
+    ["LTF Zone", pdTxt, N],
+    ["Session", (SESSIONS.filter((x) => m >= x.from && m < x.to).map((x) => x.name).join(" + ")) || "Off-session", "#E5E7EB"],
+    ["Killzone", act.length ? act.join(", ") : "None", act.length ? "#22D3EE" : "#64748B"],
+    ["HTF Levels", p.showHtf ? `ON — ${Object.keys(lvlCount).join("/") || "no HTF data"}` : "OFF", "#F59E0B"],
+    ["Broker clock", `UTC+${off / 3600}`, N],
+  ] };
+
+  // note (fed to the chart as a text label at the right edge)
   const sess = SESSIONS.filter((s) => m >= s.from && m < s.to).map((s) => s.name);
   out.note = `KRYPT v5.2 · server UTC+${off / 3600} · now: ${sess.join(" + ") || "off-session"}${act.length ? " · " + act.join(", ") : ""} · ${trend ? "swing trend UP" : "swing trend DOWN"} · ${pdTxt}`;
   return out;
