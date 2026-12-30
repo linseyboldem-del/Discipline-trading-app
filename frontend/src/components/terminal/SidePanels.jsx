@@ -105,6 +105,7 @@ export function DisciplinePanel({ account }) {
         <div className="tm-disc-body">
           {bar("Trades", a.tradesUsed, a.maxTrades, `${a.tradesUsed} / ${a.maxTrades}`, a.tradesUsed >= a.maxTrades ? "bad" : "")}
           {bar("Loss today", loss, a.dailyLossLimit, `${(-loss).toFixed(2)} / -${Number(a.dailyLossLimit || 0).toFixed(2)}`, loss >= a.dailyLossLimit ? "bad" : "")}
+          {a.dailyLossUsd != null && <p className="tm-muted tm-disc-foot" style={a.dailyLossUsd < a.dailyLossPctAmount * 0.5 ? { color: "#f5b842" } : undefined}>Daily loss limit = the lower of {a.dailyLossPct}% (${Number(a.dailyLossPctAmount).toFixed(2)}) and your ${Number(a.dailyLossUsd).toFixed(2)} dollar cap{a.dailyLossUsd < a.dailyLossPctAmount * 0.5 ? " ← the dollar cap is the one that applies. Change it on Guardrails." : "."}</p>}
           {a.dailyProfitTarget != null && bar("Profit target", gain, a.dailyProfitTarget, `+${gain.toFixed(2)} / +${a.dailyProfitTarget.toFixed(2)}`, "good")}
           {a.maxConsecutiveLosses > 0 && bar("Losses in a row", a.consecutiveLosses, a.maxConsecutiveLosses, `${a.consecutiveLosses} / ${a.maxConsecutiveLosses}`, a.consecutiveLosses >= a.maxConsecutiveLosses ? "bad" : "")}
           <p className="tm-muted tm-disc-foot">Risk cap {a.maxRiskPct}%{a.maxRiskUsd ? ` / $${a.maxRiskUsd}` : ""} per trade · min R:R {a.minRR}</p>

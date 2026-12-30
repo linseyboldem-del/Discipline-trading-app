@@ -65,7 +65,7 @@ async function getAccount(db, userId, now = new Date()) {
   return {
     balance: c.balance, equity: c.equity, floating: c.floating, startingCapital: c.startingCapital, startBalance: c.startBalance,
     todayClosedPnl: todayPnl, tradesUsed: c.todayOpened.length, maxTrades: Number(c.rules.max_trades_per_day),
-    dailyLossLimit: lossLimit, dailyProfitTarget: target, consecutiveLosses: losses, maxConsecutiveLosses: Number(ed.max_consecutive_losses) || 0,
+    dailyLossLimit: lossLimit, dailyLossPct: Number(c.rules.daily_loss_limit_percent), dailyLossPctAmount: pctLimit, dailyLossUsd: usdLimit, dailyProfitTarget: target, consecutiveLosses: losses, maxConsecutiveLosses: Number(ed.max_consecutive_losses) || 0,
     weekPnl, weeklyLossLimit: Number(ed.weekly_loss_limit_percent) > 0 ? (Number(ed.weekly_loss_limit_percent) / 100) * c.startingCapital : null,
     hardLock: !!ed.hard_lock, lock: hl.lock,
     maxRiskPct: Number(c.rules.max_risk_percent), maxRiskUsd: Number(ed.max_risk_usd) > 0 ? Number(ed.max_risk_usd) : null, minRR: Number(c.rules.min_risk_reward),

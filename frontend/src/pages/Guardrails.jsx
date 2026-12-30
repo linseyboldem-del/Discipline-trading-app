@@ -12,6 +12,14 @@ const DEFAULTS = {
 // "Apply recommended defaults" only fills the form. Nothing is enforced until you press Save.
 const RECOMMENDED = { news_block_enabled: true, news_block_minutes: 30, news_impacts: ["high"], max_consecutive_losses: 2, weekly_loss_limit_percent: 6, max_daily_profit_percent: 3, hard_lock: true };
 
+// shows what a dollar box means as a % of the account, and warns when it is tiny (people type 4 meaning 4%)
+function UsdHint({ value, balance, minPct }) {
+  const v = Number(value) || 0; if (!(v > 0)) return <p className="text-xs text-muted mt-1">0 = off.</p>;
+  if (!(balance > 0)) return <p className="text-xs text-muted mt-1">${v} in dollars.</p>;
+  const pct = (v / balance) * 100, tiny = pct < minPct;
+  return <p className={`text-xs mt-1 ${tiny ? "text-bad" : "text-muted"}`}>${v} = {pct.toFixed(2)}% of your ${Math.round(balance).toLocaleString()} balance.{tiny ? ` That is very small: one normal trade would break it. Did you mean ${v}%? Percent limits are in Rules & Settings. Set this to 0 to switch it off.` : ""}</p>;
+}
+
 export default function Guardrails() {
   const [e, setE] = useState(DEFAULTS);
   const [account, setAccount] = useState(null);
@@ -71,9 +79,9 @@ export default function Guardrails() {
           </div>
           <div className="grid sm:grid-cols-2 gap-4">
             <div><label className="label">Daily profit stop (% of day's starting balance)</label><input type="number" min="0" step="0.5" className="input" value={e.max_daily_profit_percent} onChange={(x) => set("max_daily_profit_percent", Number(x.target.value))} /></div>
-            <div><label className="label">Daily profit stop ($)</label><input type="number" min="0" step="1" className="input" value={e.max_daily_profit_usd} onChange={(x) => set("max_daily_profit_usd", Number(x.target.value))} /></div>
-            <div><label className="label">Daily loss cap ($), on top of the % in Rules &amp; Settings</label><input type="number" min="0" step="1" className="input" value={e.daily_loss_usd} onChange={(x) => set("daily_loss_usd", Number(x.target.value))} /></div>
-            <div><label className="label">Risk per trade cap ($), on top of the %</label><input type="number" min="0" step="1" className="input" value={e.max_risk_usd} onChange={(x) => set("max_risk_usd", Number(x.target.value))} /></div>
+            <div><label className="label">Daily profit stop, in US DOLLARS ($, not %)</label><input type="number" min="0" step="1" className="input" value={e.max_daily_profit_usd} onChange={(x) => set("max_daily_profit_usd", Number(x.target.value))} /><UsdHint value={e.max_daily_profit_usd} balance={(account?.startBalance || account?.balance || 0)} minPct={0.5} /></div>
+            <div><label className="label">Daily loss cap, in US DOLLARS ($, not %). The % limit is in Rules &amp; Settings</label><input type="number" min="0" step="1" className="input" value={e.daily_loss_usd} onChange={(x) => set("daily_loss_usd", Number(x.target.value))} /><UsdHint value={e.daily_loss_usd} balance={(account?.startBalance || account?.balance || 0)} minPct={0.5} /></div>
+            <div><label className="label">Risk per trade cap, in US DOLLARS ($, not %). The % limit is in Rules &amp; Settings</label><input type="number" min="0" step="1" className="input" value={e.max_risk_usd} onChange={(x) => set("max_risk_usd", Number(x.target.value))} /><UsdHint value={e.max_risk_usd} balance={(account?.startBalance || account?.balance || 0)} minPct={0.1} /></div>
           </div>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1" checked={!!e.hard_lock} onChange={(x) => set("hard_lock", x.target.checked)} />
