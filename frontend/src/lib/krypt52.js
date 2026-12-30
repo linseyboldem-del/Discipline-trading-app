@@ -138,20 +138,79 @@ export function krypt52(bars, p, ctx) {
 
   // ── HTF key levels (Pine S4b): last 20 completed HTF candles' high/low + last 5/5 pivot high/low, drawn to the right ──
   const HT = [[3600, "H1", "#FCD34D"], [14400, "H4", "#FB923C"], [86400, "D", "#F87171"]], lvlCount = {};
-  const htfBiasOf = {};
+  const htfBiasOf = {}, htfLv = {};
   for (const [secs, nm, col] of HT) {
     const ext2 = ctx?.htf?.[secs]; if (!ext2 || ext2.length < 30) continue;
     const done = ext2.slice(0, -1);                                  // drop the candle still forming
     const last20 = done.slice(-20), hi = Math.max(...last20.map((b) => b.high)), lo = Math.min(...last20.map((b) => b.low));
     const pH = pivots(done.map((b) => b.high), 5, true).filter((v) => v != null).pop(), pL = pivots(done.map((b) => b.low), 5, false).filter((v) => v != null).pop();
     const k = 2 / 51; let e = done[0].close; for (const b of done) e = b.close * k + e * (1 - k);
-    htfBiasOf[nm] = done[done.length - 1].close > e ? 1 : -1;
+    htfBiasOf[nm] = done[done.length - 1].close > e ? 1 : -1; htfLv[nm] = [hi, lo, pH, pL];
     if (p.showHtf) {
       const t1 = tEnd - 20 * tf, push = (price, tag, style) => { if (price != null) out.segments.push({ t1, t2: null, price, color: col, style, opacity: 0.9, text: nm + " " + tag, tcol: col }); };
       push(hi, "High", 2); push(lo, "Low", 2); push(pH, "PH", 3); push(pL, "PL", 3);
       lvlCount[nm] = 1;
     }
   }
+
+  // ── order blocks / internal OBs / FVGs / IFVGs (rebuilt from your v5.2 inputs + f_zone_quality; the Pine OB/FVG code was not in the file) ──
+  const tr = bars.map((b, i) => (i ? Math.max(b.high - b.low, Math.abs(b.high - bars[i - 1].close), Math.abs(b.low - bars[i - 1].close)) : b.high - b.low));
+  const atrA = tr.map((_, i) => { if (i < 13) return null; let q = 0; for (let j = i - 13; j <= i; j++) q += tr[j]; return q / 14; });
+  const A = (i) => atrA[i] ?? (bars[i].high - bars[i].low);
+  const confl = (px, i) => { const a = A(i) * 0.5; return Object.values(htfLv).some((l) => l.some((v) => v != null && Math.abs(px - v) < a)); };
+  const quality = (disp, bodyPct, conf) => Math.round(Math.min(Math.min(disp / 3, 1) * 40 + Math.min(bodyPct / 0.7, 1) * 25 + 15 + (conf ? 15 : 0), 100));
+  const zs = [];
+  const mkOB = (bull, brk, from, internal) => {                       // brk = bar of the break, from = pivot bar
+    const lo = Math.max(from, brk - p.obLook * 3); let ext = lo;
+    for (let j = lo; j < brk; j++) if (bull ? bars[j].low < bars[ext].low : bars[j].high > bars[ext].high) ext = j;
+    for (let j = ext; j >= Math.max(0, ext - p.obLook); j--) {
+      const b = bars[j], isOpp = bull ? b.close < b.open : b.close > b.open, body = Math.abs(b.close - b.open);
+      if (!isOpp || body < p.obBody * A(j)) continue;
+      let d = 0, dp = 0; for (let q = j + 1; q <= Math.min(j + 3, brk); q++) { const bd = Math.abs(bars[q].close - bars[q].open); if (bd > d) { d = bd; dp = bd / (bars[q].high - bars[q].low + 1e-10); } }
+      const top = Math.max(b.open, b.close), bot = Math.min(b.open, b.close);
+      return { bull, internal, i0: j, top, bottom: bot, q: quality(d / A(j), dp, confl(top, j) || confl(bot, j)), end: null };
+    }
+    return null;
+  };
+  // swing + internal structure breaks
+  const ph5 = pivots(highs, 5, true), pl5 = pivots(lows, 5, false);
+  let iH = null, iHi = 0, iL = null, iLi = 0;
+  const seen = new Set();
+  for (let i = 2; i < n; i++) {
+    if (ph5[i] != null) { iH = ph5[i]; iHi = i - 5; } if (pl5[i] != null) { iL = pl5[i]; iLi = i - 5; }
+    const c1 = bars[i - 1].close, c2 = bars[i - 2].close;
+    if (iH != null && c1 > iH && c2 <= iH && !seen.has("ib" + iHi)) { seen.add("ib" + iHi); const z = mkOB(true, i - 1, iHi, true); if (z) zs.push(z); }
+    if (iL != null && c1 < iL && c2 >= iL && !seen.has("is" + iLi)) { seen.add("is" + iLi); const z = mkOB(false, i - 1, iLi, true); if (z) zs.push(z); }
+  }
+  for (const e of events) { const z = mkOB(e.bull, e.at, Math.max(0, e.from), false); if (z) zs.push(z); }
+  // fair value gaps
+  if (p.showFvg || p.showIfvg) for (let i = 2; i < n; i++) {
+    const a = bars[i - 2], c = bars[i], mid = bars[i - 1], minSz = (c.close * p.fvgPct) / 100;
+    let g = null;
+    if (c.low > a.high && c.low - a.high >= minSz) g = { bull: true, top: c.low, bottom: a.high };
+    else if (c.high < a.low && a.low - c.high >= minSz) g = { bull: false, top: a.low, bottom: c.high };
+    if (!g) continue;
+    const bd = Math.abs(mid.close - mid.open);
+    zs.push({ ...g, fvg: true, i0: i - 1, q: quality(bd / A(i - 1), bd / (mid.high - mid.low + 1e-10), confl(g.top, i) || confl(g.bottom, i)), end: null, from: i });
+  }
+  // mitigation (full close through) and inversion
+  const extra = [];
+  for (const z of zs) {
+    const st = z.fvg ? z.from + 1 : z.i0 + 1;
+    for (let j = st; j < n; j++) {
+      const cl = bars[j].close;
+      if (z.bull ? cl < z.bottom : cl > z.top) { z.end = j; if (z.fvg) extra.push({ bull: !z.bull, top: z.top, bottom: z.bottom, fvg: true, inv: true, i0: j, q: z.q, end: null }); break; }
+    }
+  }
+  const live = (f) => zs.filter(f);
+  const take = (arr, max) => arr.slice(-max);
+  const drawZ = (z, label, col, strong) => out.zones.push({ t1: bars[z.i0].time, t2: z.end == null ? null : bars[z.end].time, top: z.top, bottom: z.bottom, color: col, fill: strong ? 0.3 : 0.16, stroke: 0.7, label });
+  const gS = "#22C55E", rS = "#EF4444";
+  if (p.showOb) for (const bull of [true, false]) take(live((z) => !z.fvg && !z.internal && z.bull === bull && z.end == null), p.obMax).forEach((z) => drawZ(z, `OB ${z.q}%`, bull ? gS : rS, z.q >= p.minQ));
+  if (p.showIob) for (const bull of [true, false]) take(live((z) => !z.fvg && z.internal && z.bull === bull && z.end == null), p.obMax).forEach((z) => drawZ(z, "iOB", bull ? "#3B82F6" : "#F87171", z.q >= p.minQ));
+  if (p.showFvg) for (const bull of [true, false]) take(live((z) => z.fvg && !z.inv && z.bull === bull && z.end == null), p.fvgMax).forEach((z) => drawZ(z, z.q >= p.minQ ? "FVG+" : "FVG", bull ? "#10B981" : "#F43F5E", z.q >= p.minQ));
+  if (p.showIfvg) for (const bull of [true, false]) take(extra.filter((z) => z.bull === bull && z.end == null), p.fvgMax).forEach((z) => drawZ(z, "IFVG", bull ? "#06B6D4" : "#F59E0B", false));
+  const nOb = (bull) => live((z) => !z.fvg && z.bull === bull && z.end == null).length, nFv = (bull) => live((z) => z.fvg && z.bull === bull && z.end == null).length;
   const ar = (v) => (v > 0 ? "▲" : v < 0 ? "▼" : "–"), G = "#22C55E", R = "#EF4444", N = "#94A3B8";
   const dd = htfBiasOf.D, h4 = htfBiasOf.H4, h1 = htfBiasOf.H1;
   const known = [dd, h4, h1].filter((v) => v != null);
@@ -167,6 +226,7 @@ export function krypt52(bars, p, ctx) {
     ["Session", (SESSIONS.filter((x) => m >= x.from && m < x.to).map((x) => x.name).join(" + ")) || "Off-session", "#E5E7EB"],
     ["Killzone", act.length ? act.join(", ") : "None", act.length ? "#22D3EE" : "#64748B"],
     ["HTF Levels", p.showHtf ? `ON — ${Object.keys(lvlCount).join("/") || "no HTF data"}` : "OFF", "#F59E0B"],
+    ["In OB", `${nOb(true)} bull / ${nOb(false)} bear`, N], ["In FVG", `${nFv(true)} bull / ${nFv(false)} bear`, N],
     ["Broker clock", `UTC+${off / 3600}`, N],
   ] };
 

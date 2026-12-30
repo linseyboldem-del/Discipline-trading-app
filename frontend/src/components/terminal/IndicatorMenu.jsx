@@ -8,7 +8,7 @@ export const loadSlots = () => {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (Array.isArray(s) && s.length === SLOT_COUNT) {
       // KRYPT v5.2: settings saved before v41 hold the old "everything on" defaults, so reset them once to the new defaults
-      return s.map((x) => (x.type === "krypt52" && !(x.params && x.params.v >= 2) ? { ...x, params: { ...defaultParams("krypt52"), v: 2 } } : x));
+      return s.map((x) => (x.type === "krypt52" && !(x.params && x.params.v >= 3) ? { ...x, params: { ...defaultParams("krypt52"), v: 3 } } : x));
     }
   } catch { /* default */ }
   return Array.from({ length: SLOT_COUNT }, () => ({ type: "", on: false, params: {}, color: "" }));
@@ -19,7 +19,7 @@ export default function IndicatorMenu({ slots, setSlots }) {
   const [open, setOpen] = useState(false);
   const active = slots.filter((s) => s.on && s.type).length;
   const set = (i, patch) => { const next = slots.map((s, j) => (j === i ? { ...s, ...patch } : s)); setSlots(next); saveSlots(next); };
-  const pick = (i, type) => set(i, type ? { type, on: true, params: { ...defaultParams(type), ...(type === "krypt52" ? { v: 2 } : {}) }, color: INDICATORS[type].color } : { type: "", on: false, params: {}, color: "" });
+  const pick = (i, type) => set(i, type ? { type, on: true, params: { ...defaultParams(type), ...(type === "krypt52" ? { v: 3 } : {}) }, color: INDICATORS[type].color } : { type: "", on: false, params: {}, color: "" });
 
   return (
     <div className="tm-ind">
