@@ -35,7 +35,7 @@ export const api = {
   // an AI analysis legitimately takes 15-60 s (free-tier spacing + model time): long limit, no automatic re-send (a re-send would run it twice), no "server asleep" banner
   aiAnalyze: (pair) => authedFetch("/api/ai/analyze", { method: "POST", body: JSON.stringify({ pair }) }, { timeoutMs: 150000, retries: 0, banner: false }),
   aiLatest: () => authedFetch("/api/ai/latest"),
-  backtest: (pair, step, minGrade, costAtr, entryFrac, profile) => authedFetch("/api/scanner/backtest", { method: "POST", body: JSON.stringify({ pair, step, minGrade, costAtr, entryFrac, profile }) }),
+  backtest: (pair, step, minGrade, costAtr, entryFrac, profile, engine) => authedFetch("/api/scanner/backtest", { method: "POST", body: JSON.stringify({ pair, step, minGrade, costAtr, entryFrac, profile, engine }) }),
   aiOverview: (pairs) => authedFetch("/api/ai/overview", { method: "POST", body: JSON.stringify({ pairs }) }),
   health: () => authedFetch("/api/system/health"),
   telegramTest: () => authedFetch("/api/system/telegram-test", { method: "POST" }),

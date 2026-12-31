@@ -108,19 +108,27 @@ function buildSetups(ctx, dir) {
       if (!fvg && !ob) continue;
       if (!fvg && !disp) continue; // an order block alone needs a strong displacement
       fun.zones++;
-      let zone, unicorn = false;
-      if (fvg && ob && fvg.lo <= ob.hi && ob.lo <= fvg.hi && Math.min(fvg.hi, ob.hi) - Math.max(fvg.lo, ob.lo) >= A * 0.1) { zone = { lo: Math.max(fvg.lo, ob.lo), hi: Math.min(fvg.hi, ob.hi), type: "FVG + OB overlap" }; unicorn = true; }
-      else if (fvg) zone = { lo: fvg.lo, hi: fvg.hi, type: "Fair Value Gap" }; else zone = { lo: ob.lo, hi: ob.hi, type: "Order Block" };
+      let zone, unicorn = false, brk = null, confl = false;
+      // top tier: a TRUE unicorn = breaker block overlapping a still-open FVG from the displacement leg (the overlap is the zone)
+      if (!o.classic) {
+        const b = findBreaker(c, ref, ext, m, dir, last);
+        if (b) { fun.ucBreakers = (fun.ucBreakers || 0) + 1; let bestOv = null; for (const g of fvgs) { const ov = Math.min(g.hi, b.hi) - Math.max(g.lo, b.lo); if (ov >= A * 0.1 && (!bestOv || ov > bestOv.ov)) bestOv = { g, ov }; }
+          if (bestOv) { fun.ucOverlap = (fun.ucOverlap || 0) + 1; brk = b; unicorn = true; zone = { lo: Math.max(bestOv.g.lo, b.lo), hi: Math.min(bestOv.g.hi, b.hi), type: "Breaker + FVG (unicorn)" }; } }
+      }
+      if (!zone) {
+        if (fvg && ob && fvg.lo <= ob.hi && ob.lo <= fvg.hi && Math.min(fvg.hi, ob.hi) - Math.max(fvg.lo, ob.lo) >= A * 0.1) { zone = { lo: Math.max(fvg.lo, ob.lo), hi: Math.min(fvg.hi, ob.hi), type: "FVG + OB overlap" }; if (o.classic) unicorn = true; else confl = true; }
+        else if (fvg) zone = { lo: fvg.lo, hi: fvg.hi, type: "Fair Value Gap" }; else zone = { lo: ob.lo, hi: ob.hi, type: "Order Block" };
+      }
       if (zone.hi - zone.lo > A * 2.5) zone = dir === -1 ? { ...zone, hi: zone.lo + A * 2.5 } : { ...zone, lo: zone.hi - A * 2.5 }; // oversized zone: keep the part nearest price
       // entry placement: 0 = nearest edge of the zone (fills most often), 0.25, 0.5 = middle (default), 1 = far edge
       const fr = Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
       const entry = dir === -1 ? zone.lo + fr * (zone.hi - zone.lo) : zone.hi - fr * (zone.hi - zone.lo);
       // plan levels
-      const buf = Math.max(A * o.slBuf, 0), slRaw = dir === -1 ? Math.max(extPx, zone.hi) + buf : Math.min(extPx, zone.lo) - buf;
+      const buf = Math.max(A * o.slBuf, 0), edge = brk ? (dir === -1 ? brk.hi : brk.lo) : (dir === -1 ? zone.hi : zone.lo), slRaw = dir === -1 ? Math.max(extPx, edge) + buf : Math.min(extPx, edge) - buf;
       let risk = Math.abs(slRaw - entry), sl = slRaw;
       if (risk < A * o.minRisk) { risk = A * o.minRisk; sl = entry - dir * risk; }
       if (risk > A * o.maxRisk) { res.push({ rejected: `stop too wide (${(risk / A).toFixed(1)} ATR)` }); continue; }
-      if (entry === c[last].close) continue;
+      if (o.classic && entry === c[last].close) continue;
       fun.planned++;
       // has price already been through the plan since the MSS?
       let fillIdx = -1, dead = null; const fb = A * 0.03; // a limit order only counts as filled when price trades slightly THROUGH it
@@ -134,11 +142,34 @@ function buildSetups(ctx, dir) {
       const state = fillIdx >= 0 ? (last - fillIdx <= 3 ? "active" : null) : "pending";
       if (!state) { res.push({ rejected: "filled earlier and running — not a new entry" }); continue; }
       if (state === "pending" && Math.abs(entry - c[last].close) > A * o.maxAway) { res.push({ rejected: "price is too far from the entry zone" }); continue; }
+      // ENTRY MODE. Resting LIMIT order at the zone while price has not touched it. Once price HAS touched it (state "active") the
+      // limit price is history: the only way in is MARKET at the current price, so reprice honestly (risk and RR recomputed from there)
+      // and refuse to chase a trade that already ran away or is cutting through the zone without reacting.
+      let entryMode = "limit", limitPrice = null, entryNote = "", ent = entry, rsk = risk;
+      if (state === "active" && !o.classic) {
+        const px = c[last].close, fm = ((px - entry) * dir) / risk, mRisk = Math.abs(px - sl);
+        if (fm > o.chaseR) { res.push({ rejected: `price already ran ${fm.toFixed(1)}R from the entry: do not chase` }); continue; }
+        if (fm < -0.5) { res.push({ rejected: "price is pushing through the zone without reacting" }); continue; }
+        if (mRisk < A * o.minRisk || mRisk > A * o.maxRisk) { res.push({ rejected: `market entry risk ${(mRisk / A).toFixed(1)} ATR is outside ${o.minRisk}-${o.maxRisk} ATR` }); continue; }
+        limitPrice = entry; ent = px; rsk = mRisk; entryMode = "market";
+        entryNote = `Price already touched the limit level ${entry}. Enter at market (about ${px}); risk and targets are recalculated from there.`;
+      }
       fun.alive++;
-      res.push({ dir, pool, sweepIdx: ext, reclaimIdx: r, extPx, ref, mssIdx: m, disp, zone, unicorn, fvg: !!fvg, ob: !!ob, entry, sl, risk, state, fillIdx });
+      res.push({ dir, pool, sweepIdx: ext, reclaimIdx: r, extPx, ref, mssIdx: m, disp, zone, unicorn, confl, brk, fvg: !!fvg || !!brk, ob: !!ob, entry: ent, sl, risk: rsk, state, fillIdx, entryMode, limitPrice, entryNote });
     }
   }
   return res;
+}
+
+// BREAKER BLOCK (ICT): the order block at the start of the swept leg that price has now CLOSED THROUGH, so it flips polarity.
+//   short: the last DOWN candle before the up-leg that got swept (a bullish OB) closed below -> bearish breaker
+//   long : the last UP candle before the down-leg that got swept (a bearish OB) closed above -> bullish breaker
+function findBreaker(c, ref, ext, m, dir, last) {
+  let brk = null;
+  for (let q = Math.min(ref.i + 2, ext - 1); q >= Math.max(0, ref.i - 3); q--) { const x = c[q]; if (dir === -1 ? x.close < x.open : x.close > x.open) { brk = { lo: x.low, hi: x.high, i: q }; break; } }
+  if (!brk) return null;
+  for (let q = ext + 1; q <= Math.min(m + 1, last); q++) if (dir === -1 ? c[q].close < brk.lo : c[q].close > brk.hi) return brk;
+  return null;
 }
 
 // ── Model 2: TREND PULLBACK (no sweep needed) ───────────────────────────────────────────────────────────────
@@ -195,7 +226,7 @@ function gradeOfPullback(ctx, s, tg, biasInfo) {
   const minScore = ctx.o.minScore ?? 5, { c } = ctx, pts = []; let score = 0;
   const add = (p, t) => { score += p; pts.push(`+${p} ${t}`); };
   add(s.disp ? 2 : 1, s.disp ? "break of structure with strong displacement" : "break of structure (weak displacement)");
-  if (s.unicorn) add(2, "FVG and order block overlap (unicorn zone)"); else add(1, `${s.zone.type} left by the impulse`);
+  if (s.brk) add(3, "breaker block overlapping a fair value gap (true unicorn)"); else if (s.unicorn || s.confl) add(2, "FVG and order block overlap (unicorn zone)"); else add(1, `${s.zone.type} left by the impulse`);
   if (biasInfo.d1 === s.dir) add(2, "Daily trend agrees"); if (biasInfo.h4 === s.dir) add(1, "H4 trend agrees");
   if (biasInfo.discount) add(1, s.dir === 1 ? "entry in the discount half of the H4 range" : "entry in the premium half of the H4 range");
   const sess = getSessionFromServerTime(new Date(tms(c[s.mssIdx].time)));
@@ -231,7 +262,7 @@ function gradeOf(ctx, s, tg, biasInfo) {
   add(1, `${s.dir === -1 ? "Buy-side" : "Sell-side"} liquidity sweep (${s.pool.kind === "equal" ? "equal " + (s.dir === -1 ? "highs" : "lows") : s.pool.kind === "pdh" ? "previous-day high" : s.pool.kind === "pdl" ? "previous-day low" : "swing " + (s.dir === -1 ? "high" : "low")})`);
   if (s.pool.kind !== "swing") add(1, "sweep of a high-significance pool");
   add(s.disp ? 2 : 1, s.disp ? "market-structure shift with strong displacement" : "market-structure shift (weak displacement)");
-  if (s.unicorn) add(2, "FVG and order block overlap (unicorn zone)"); else add(1, `${s.zone.type} left by the displacement`);
+  if (s.brk) add(3, "breaker block overlapping a fair value gap (true unicorn)"); else if (s.unicorn || s.confl) add(2, "FVG and order block overlap (confluence)"); else add(1, `${s.zone.type} left by the displacement`);
   if (biasInfo.d1 === s.dir) add(2, "Daily trend agrees"); if (biasInfo.h4 === s.dir) add(1, "H4 trend agrees");
   if (biasInfo.discount) add(1, s.dir === 1 ? "entry in the discount half of the H4 range" : "entry in the premium half of the H4 range");
   const sess = getSessionFromServerTime(new Date(tms(c[s.mssIdx].time)));
@@ -258,7 +289,7 @@ function staleReason(c, tfSec, now) {
 
 const fr_of = (o) => Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
 function analyze(pair, tf, opts = {}) {
-  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, pullback: false, pbWin: 40, pbLeg: 1.8, ...opts };
+  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, pullback: false, pbWin: 40, pbLeg: 1.8, chaseR: 0.5, classic: false, ...opts };
   const entryKey = tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey];
   if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
@@ -302,7 +333,7 @@ function analyze(pair, tf, opts = {}) {
   const { s, tg, g } = best, dirTxt = s.dir === 1 ? "bullish" : "bearish", rr2 = Math.abs(tg.tp2.price - s.entry) / s.risk;
   const f = (x) => Number(x.toFixed(5)), planTp = (t) => (t ? { price: tidy(t.price), rr: Number(t.rr.toFixed(2)), basis: t.kind } : null);
   const plan = {
-    entryType: "limit", entryPrice: tidy(s.entry), fillBuf: tidy(atr[n - 1] * 0.03), entryFrac: fr_of(o), zone: [tidy(s.zone.lo), tidy(s.zone.hi)], zoneType: s.zone.type, stopLoss: tidy(s.sl), riskATR: Number((s.risk / atr[n - 1]).toFixed(2)),
+    entryType: s.entryMode || "limit", limitPrice: s.limitPrice != null ? tidy(s.limitPrice) : null, entryNote: s.entryNote || "", entryPrice: tidy(s.entry), fillBuf: tidy(atr[n - 1] * 0.03), entryFrac: fr_of(o), zone: [tidy(s.zone.lo), tidy(s.zone.hi)], zoneType: s.zone.type, stopLoss: tidy(s.sl), riskATR: Number((s.risk / atr[n - 1]).toFixed(2)),
     tp1: planTp(tg.tp1), tp2: planTp(tg.tp2), tp3: planTp(tg.tp3), management: tg.tp3 ? "TP1: close 1/3 and move SL to entry · TP2: close 1/3 and move SL to TP1 · TP3: close the runner" : "TP1: close 1/2 and move SL to entry · TP2: close the rest", validBars: o.validBars,
   };
   const lastT = tms(c[n - 1].time);
@@ -313,18 +344,18 @@ function analyze(pair, tf, opts = {}) {
     liquiditySweep: s.model === "pullback" ? null : { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
     orderBlock: s.ob ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Order block at the origin of the move.` } : null,
     fvg: s.fvg ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Fair value gap left by the displacement leg.` } : null,
-    breaker: null,
+    breaker: s.brk ? { direction: dirTxt, zone: [f(s.brk.lo), f(s.brk.hi)], detail: `Order block that price closed through, so it flipped into a ${dirTxt} breaker; it overlaps the fair value gap.` } : null,
     riskReward: { planned: Number(rr2.toFixed(2)), minimumRequired: o.minRR, meetsMinimum: rr2 >= o.minRR },
     plan, score: g.score, scorePoints: g.pts, counterTrend: !!best.counter,
     lifecycle: { state: s.state, createdAt: new Date().toISOString(), notified: {} },
-    gradeExplanation: `${s.model === "pullback" ? "Trend pullback · " : ""}Grade ${g.grade} · score ${g.score}/11. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
+    gradeExplanation: `${s.model === "pullback" ? "Trend pullback · " : ""}Grade ${g.grade} · score ${g.score}/12. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
   };
   return {
     pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.model === "pullback" ? "pullback" : s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
     entry: tidy(s.entry), stopLoss: tidy(s.sl), takeProfit: tidy(tg.tp2.price), plannedRR: Number(rr2.toFixed(2)),
-    confluences: g.pts.map((x) => x.replace(/^\+\d+ /, "")).concat([`Limit entry ${tidy(s.entry)} in ${s.zone.type} ${tidy(s.zone.lo)}–${tidy(s.zone.hi)}`, `TP1 ${plan.tp1.price} (1R) · TP2 ${plan.tp2.price} (${plan.tp2.rr}R, ${plan.tp2.basis})${plan.tp3 ? ` · TP3 ${plan.tp3.price} (${plan.tp3.rr}R)` : ""}`]),
+    confluences: g.pts.map((x) => x.replace(/^\+\d+ /, "")).concat([`${s.entryMode === "market" ? "Market entry about" : "Limit entry"} ${tidy(s.entry)} in ${s.zone.type} ${tidy(s.zone.lo)}–${tidy(s.zone.hi)}`, `TP1 ${plan.tp1.price} (1R) · TP2 ${plan.tp2.price} (${plan.tp2.rr}R, ${plan.tp2.basis})${plan.tp3 ? ` · TP3 ${plan.tp3.price} (${plan.tp3.rr}R)` : ""}`]),
     reasoning, funnel: fun, candleTime: tms(c[s.mssIdx].time), state: s.state, plan, atr: atr[n - 1], lastCandleTime: lastT,
   };
 }
 
-module.exports = { staleReason, analyze, TF_SEC, atrSeries, pivots, biasOf };
+module.exports = { staleReason, analyze, TF_SEC, atrSeries, pivots, biasOf, buildPools, targets, findFvgs, unbrokenSince, tidy, tms, KILL, fr_of };

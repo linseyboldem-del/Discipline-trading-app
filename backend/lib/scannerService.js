@@ -1,5 +1,5 @@
 const { supabaseAdmin } = require("../db/supabaseAdmin");
-const { analyzePair, profileOpts } = require("./detection");
+const { analyzePair, analyzeWith, profileOpts } = require("./detection");
 const { sendTelegramMessage, formatSignalMessage, formatFillMessage, formatOutcomeMessage } = require("./telegram");
 
 async function loadCandles(pair, timeframe, limit = 150) {
@@ -68,12 +68,17 @@ async function userEngineOpts(userId) {
   return { ...profileOpts(prof), ...(ef != null ? { entryFrac: ef } : {}), _profile: prof };
 }
 
+// Which engine's signals drive alerts, the AI second opinion and the Terminal: "primary" (default) or "classic". Both engines always run and are always stored, so they can be compared.
+async function userActiveEngine(userId) {
+  try { const r = await supabaseAdmin.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); return r?.data?.data?.signal_engine === "classic" ? "classic" : "primary"; } catch { return "primary"; }
+}
+
 async function runScanForUser(userId) {
   const { data: config, error: configErr } = await supabaseAdmin.from("scanner_config").select("*").eq("user_id", userId).maybeSingle();
   if (configErr) throw new Error(configErr.message);
   if (!config) throw new Error("No scanner_config found for this user. Set it up in Settings first.");
 
-  const results = []; const engineOpts = await userEngineOpts(userId);
+  const results = []; const engineOpts = await userEngineOpts(userId); const activeEngine = await userActiveEngine(userId);
   for (const pair of config.pairs) {
     const candlesByTimeframe = {};
     for (const tf of config.timeframes) candlesByTimeframe[tf] = await loadCandles(pair, tf, tf === "M15" || tf === "H1" || tf === "M5" ? 450 : tf === "H4" ? 160 : 70);
@@ -81,12 +86,14 @@ async function runScanForUser(userId) {
 
     try { await trackOutcomes(userId, pair, entryCandles, config); } catch (e) { console.error(`[scanner] outcome tracking failed for ${pair}:`, e.message); }
 
-    const result = analyzePair(pair, candlesByTimeframe, engineOpts);
-    results.push(result);
+    for (const engine of ["primary", "classic"]) {       // both engines run and store their signals; only the ACTIVE one sends alerts and asks the AI
+    const result = analyzeWith(engine, pair, candlesByTimeframe, engineOpts);
+    if (engine === "primary") results.push(result);
+    const isActive = engine === activeEngine;
 
     if (result.skipped) {
       // no rule-engine setup: in "every" mode the AI may still look at the chart on its own
-      if (aiEnabled() && (process.env.AI_ANALYST_MODE || "candidate") === "every") {
+      if (isActive && engine === "primary" && aiEnabled() && (process.env.AI_ANALYST_MODE || "candidate") === "every") {
         try { await analyzeWithClaude(userId, pair, candlesByTimeframe, { trigger: "scheduled", config }); } catch (e) { console.error(`[ai] ${pair}:`, e.message); }
       }
       continue;
@@ -94,7 +101,9 @@ async function runScanForUser(userId) {
 
     const candleIso = new Date(result.candleTime).toISOString();
     // The same setup (same pair + same structure-shift candle) must stay ONE signal: levels are frozen at first detection.
-    const { data: existing } = await supabaseAdmin.from("signals").select("id").eq("user_id", userId).eq("pair", result.pair).eq("candle_time", candleIso).limit(1);
+    let exQ = supabaseAdmin.from("signals").select("id").eq("user_id", userId).eq("pair", result.pair).eq("candle_time", candleIso);
+    exQ = engine === "classic" ? exQ.like("model", "classic_%") : exQ.not("model", "like", "classic_%");
+    const { data: existing } = await exQ.limit(1);
     if (existing && existing.length) continue;
 
     // Event risk: a high-impact release for this instrument's currency within +-60 minutes
@@ -111,7 +120,7 @@ async function runScanForUser(userId) {
 
     // Second opinion from the AI (free provider), then record whether it AGREES with the rule engine
     const aiMode = process.env.AI_ANALYST_MODE || "candidate";
-    if (aiEnabled() && aiMode !== "off" && GRADE_RANK[result.grade] >= 2) {
+    if (isActive && aiEnabled() && aiMode !== "off" && GRADE_RANK[result.grade] >= 2) {
       try {
         const out = await analyzeWithClaude(userId, pair, candlesByTimeframe, { trigger: "candidate", config: null });
         const a = out?.analysis;
@@ -125,10 +134,11 @@ async function runScanForUser(userId) {
     result.reasoning = result.reasoning || {};
 
     const aiTag = result.reasoning.ai ? (result.reasoning.ai.agreement === "agree" ? `AI AGREES (${result.reasoning.ai.confidence}%)` : result.reasoning.ai.agreement === "disagree" ? "AI DISAGREES — be careful" : "AI: no clear view") : null;
-    if (inserted && config.telegram_enabled && config.telegram_chat_id && (GRADE_RANK[inserted.grade] || 0) >= (GRADE_RANK[config.min_grade_for_alert] || 1)) {
+    if (isActive && inserted && config.telegram_enabled && config.telegram_chat_id && (GRADE_RANK[inserted.grade] || 0) >= (GRADE_RANK[config.min_grade_for_alert] || 1)) {
       await sendTelegramMessage(config.telegram_chat_id, formatSignalMessage({ ...result, aiTag, newsRisk }));
       await supabaseAdmin.from("signals").update({ notified: true }).eq("id", inserted.id);
     }
+    } // engine loop
   }
   lastScans.set(userId, { at: Date.now(), results: results.map((r) => ({ pair: r.pair, skipped: !!r.skipped, stale: !!r.stale, reason: r.reason || null, grade: r.grade || null, direction: r.direction || null, state: r.state || null, funnel: r.funnel || null })) });
   return results;
@@ -136,4 +146,4 @@ async function runScanForUser(userId) {
 const lastScans = new Map();
 const getLastScan = (userId) => lastScans.get(userId) || null;
 
-module.exports = { runScanForUser, loadCandles, getLastScan, userEntryFrac, userEngineOpts };
+module.exports = { runScanForUser, loadCandles, getLastScan, userEntryFrac, userEngineOpts, userActiveEngine };

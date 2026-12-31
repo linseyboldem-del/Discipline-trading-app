@@ -36,7 +36,7 @@ router.get("/signals", async (req, res) => {
 
 // GET /api/scanner/stats — how the engine's signals actually ended (win rate / average R by grade)
 router.get("/stats", async (req, res) => {
-  const { data, error } = await supabaseAdmin.from("signals").select("grade, direction, pair, reasoning, created_at").eq("user_id", req.user.id).order("created_at", { ascending: false }).limit(500);
+  const { data, error } = await supabaseAdmin.from("signals").select("grade, direction, pair, model, reasoning, created_at").eq("user_id", req.user.id).order("created_at", { ascending: false }).limit(500);
   if (error) return res.status(500).json({ error: error.message });
   const bySession = {}, byPair = {}; const by = {}; const add = (k, r, win) => { const b = (by[k] ||= { signals: 0, closed: 0, wins: 0, losses: 0, totalR: 0, pending: 0, active: 0, missed: 0, expired: 0 }); b.signals++; if (r === "pending") b.pending++; else if (r === "active") b.active++; else if (r === "missed") b.missed = (b.missed || 0) + 1; else if (r === "expired") b.expired = (b.expired || 0) + 1; };
   for (const s of data) {
@@ -53,6 +53,15 @@ router.get("/stats", async (req, res) => {
   const fin = (m) => Object.fromEntries(Object.entries(m).map(([k, b]) => [k, { closed: b.closed, winRate: Number(((b.wins / b.closed) * 100).toFixed(0)), avgR: Number((b.totalR / b.closed).toFixed(2)), totalR: Number(b.totalR.toFixed(2)) }]));
   by.bySession = fin(bySession); by.byPair = fin(byPair);
   for (const b of Object.values(by).filter((x) => x && x.signals != null)) { b.totalR = Number(b.totalR.toFixed(2)); b.avgR = b.closed ? Number((b.totalR / b.closed).toFixed(2)) : null; b.winRate = b.wins + b.losses ? Number(((b.wins / (b.wins + b.losses)) * 100).toFixed(0)) : null; }
+  // how each engine's signals actually ended, so the two engines can be compared on real results
+  const eng = {};
+  for (const s of data) {
+    const k = typeof s.model === "string" && s.model.startsWith("classic_") ? "classic" : "primary", lc = s.reasoning?.lifecycle, b = (eng[k] ||= { signals: 0, closed: 0, wins: 0, losses: 0, totalR: 0, active: 0, pending: 0, missed: 0, expired: 0 });
+    b.signals++; if (lc?.state === "active" || lc?.state === "filled") b.active++; else if (lc?.state === "pending") b.pending++; else if (lc?.state === "missed") b.missed++; else if (lc?.state === "expired" || lc?.state === "invalidated") b.expired++;
+    if (lc && lc.resultR != null && !["pending", "active", "filled", "expired", "invalidated", "missed"].includes(lc.state)) { b.closed++; b.totalR += lc.resultR; if (lc.resultR > 0.05) b.wins++; else if (lc.resultR < -0.05) b.losses++; }
+  }
+  for (const b of Object.values(eng)) { b.totalR = Number(b.totalR.toFixed(2)); b.avgR = b.closed ? Number((b.totalR / b.closed).toFixed(2)) : null; b.winRate = b.wins + b.losses ? Number(((b.wins / (b.wins + b.losses)) * 100).toFixed(0)) : null; }
+  by.byEngine = eng;
   res.json(by);
 });
 
@@ -65,7 +74,8 @@ router.post("/backtest", async (req, res) => {
     const minGrade = ["A", "B", "C"].includes(req.body?.minGrade) ? req.body.minGrade : "C";
     const entryFrac = [0, 0.25, 0.5].includes(Number(req.body?.entryFrac)) ? Number(req.body.entryFrac) : 0.5;
     const profile = ["strict", "balanced", "wide"].includes(req.body?.profile) ? req.body.profile : "strict";
-    const costAtr = Math.min(Math.max(Number(req.body?.costAtr), 0), 0.5); res.json(await runBacktest(pair, { step, minGrade, entryFrac, profile, costAtr: Number.isFinite(costAtr) && req.body?.costAtr != null ? costAtr : 0.06 }));
+    const engine = req.body?.engine === "classic" ? "classic" : "primary";
+    const costAtr = Math.min(Math.max(Number(req.body?.costAtr), 0), 0.5); res.json(await runBacktest(pair, { step, minGrade, entryFrac, profile, engine, costAtr: Number.isFinite(costAtr) && req.body?.costAtr != null ? costAtr : 0.06 }));
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 

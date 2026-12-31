@@ -318,6 +318,17 @@ export default function Settings() {
         </div>
 
         <div>
+          <label className="label">Active signal engine</label>
+          <select className="input max-w-xs" value={edgeData.signal_engine === "classic" ? "classic" : "primary"} onChange={(e) => saveEntryFrac(e.target.value, "signal_engine")}>
+            <option value="primary">Primary (default): sweep, shift, true ICT unicorn zone</option>
+            <option value="classic">Classic: the previous engine, frozen for comparison</option>
+          </select>
+          <p className="text-xs text-muted mt-1">
+            Both engines scan every pair and store their own signals (compare them on the Signals page and in Backtest). The active one sends Telegram alerts, gets the AI second opinion and shows on the Terminal chart. Primary is the redesigned engine and stays the default.
+          </p>
+        </div>
+
+        <div>
           <label className="label">Entry placement</label>
           <select className="input max-w-xs" value={[0, 0.25, 0.5].includes(Number(edgeData.entry_frac)) && edgeData.entry_frac != null ? Number(edgeData.entry_frac) : 0.5} onChange={(e) => saveEntryFrac(Number(e.target.value))}>
             <option value={0.5}>Middle of the zone (default)</option>

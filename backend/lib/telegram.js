@@ -32,9 +32,9 @@ const esc = (t) => String(t).replace(/[_*`\[]/g, " ");
 function formatSignalMessage(sig) {
   const long = sig.direction === "bullish", p = sig.plan || {};
   const lines = [
-    `*${long ? "BUY" : "SELL"} LIMIT · ${sig.pair} · Grade ${sig.grade}* (score ${sig.reasoning?.score ?? "?"}/11)`,
+    `*${long ? "BUY" : "SELL"} ${sig.reasoning?.plan?.entryType === "market" ? "MARKET" : "LIMIT"} · ${sig.pair} · Grade ${sig.grade}* (score ${sig.reasoning?.score ?? "?"}/12)`,
     `Zone: ${p.zone?.[0]}–${p.zone?.[1]} (${esc(p.zoneType || "")})`,
-    `Entry (limit): *${sig.entry}*`,
+    `Entry (${sig.reasoning?.plan?.entryType === "market" ? "market, price already touched the zone" : "limit"}): *${sig.entry}*`,
     `Stop loss: *${sig.stopLoss}*  (${p.riskATR} ATR risk)`,
     p.tp1 ? `TP1: ${p.tp1.price} (1R)` : null,
     p.tp2 ? `TP2: ${p.tp2.price} (${p.tp2.rr}R · ${esc(p.tp2.basis)})` : null,

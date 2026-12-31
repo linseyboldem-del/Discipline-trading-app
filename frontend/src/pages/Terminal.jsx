@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, ChevronDown } from "lucide-react";
 import { terminalApi, brokerApi } from "../lib/terminalApi";
+import { useActiveEngine, engineOf } from "../lib/useEngine";
 import { api } from "../lib/api";
 import { fmtPrice } from "../lib/tradeMath";
 import ChartPane from "../components/terminal/ChartPane";
@@ -19,6 +20,7 @@ const loadJSON = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ??
 const saveJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
 
 export default function Terminal() {
+  const [activeEngine] = useActiveEngine();
   const [boot, setBoot] = useState(null);
   const [pair, setPair] = useState(() => localStorage.getItem("term_pair") || "GOLD");
   const [tf, setTf] = useState(() => localStorage.getItem("term_tf") || "M15");
@@ -193,17 +195,17 @@ export default function Terminal() {
   const pairPositions = useMemo(() => [...open, ...pending].filter((p) => p.pair === pair), [open, pending, pair]);
   // Only show a signal that is still tradeable: newest first, from the current engine (it has a plan), still waiting or live, with reward at least equal to risk.
   // every recent signal from the current engine for this pair (history stays visible as markers on the candles)
-  const pairSignals = useMemo(() => signals.filter((s) => s.pair === pair && s.reasoning?.plan && !["invalidated", "missed"].includes(s.reasoning?.lifecycle?.state)).slice(0, 12), [signals, pair]);
+  const pairSignals = useMemo(() => signals.filter((s) => s.pair === pair && engineOf(s) === activeEngine && s.reasoning?.plan && !["invalidated", "missed"].includes(s.reasoning?.lifecycle?.state)).slice(0, 12), [signals, pair, activeEngine]);
   const signal = useMemo(() => {
     const ok = (s) => {
-      if (s.pair !== pair || s.status !== "new") return false;
+      if (s.pair !== pair || engineOf(s) !== activeEngine || s.status !== "new") return false;
       const st = s.reasoning?.lifecycle?.state;
       if (!s.reasoning?.plan || (st && !["pending", "active", "filled"].includes(st))) return false;
       const risk = Math.abs(Number(s.entry) - Number(s.stop_loss)), reward = Math.abs(Number(s.take_profit) - Number(s.entry));
       return risk > 0 && reward >= risk;
     };
     return signals.filter(ok).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0] || null;
-  }, [signals, pair]);
+  }, [signals, pair, activeEngine]);
   // when no signal is still waiting, keep the levels of the newest finished one on the chart (dashed), so the entry line is never missing
   // the last finished signal stays on the chart as dashed lines, EXCEPT ones that never came to anything (expired, missed, invalidated, cancelled): those are removed
   const histSignal = useMemo(() => {
@@ -233,8 +235,8 @@ export default function Terminal() {
   };
   const loadSignal = () => {
     if (!signal) return;
-    // the plan is a limit entry at the zone, so load it as a limit order (the ticket never places anything by itself)
-    setPrefill({ pair, direction: signal.direction, entry: Number(signal.entry), sl: Number(signal.stop_loss), tp: Number(signal.take_profit), orderType: "limit", signalId: signal.id, n: Date.now() });
+    // the plan is a limit entry at the zone (or a market entry when price already touched it) (the ticket never places anything by itself)
+    setPrefill({ pair, direction: signal.direction, entry: Number(signal.entry), sl: Number(signal.stop_loss), tp: Number(signal.take_profit), orderType: signal.reasoning?.plan?.entryType === "market" ? "market" : "limit", signalId: signal.id, n: Date.now() });
     setTab("order");
   };
   // Arrived from the Signals page with "Load in Terminal": fill the order ticket, but do NOT place it.
@@ -244,7 +246,7 @@ export default function Terminal() {
     let s; try { s = JSON.parse(raw); } catch { return; }
     if (!s || !s.pair || Date.now() - (s.t || 0) > 5 * 60 * 1000) return;
     setPair(s.pair); setTab("order");
-    setPrefill({ pair: s.pair, direction: s.direction, entry: Number(s.entry), sl: Number(s.sl), tp: Number(s.tp), orderType: "limit", signalId: s.id, n: Date.now() });
+    setPrefill({ pair: s.pair, direction: s.direction, entry: Number(s.entry), sl: Number(s.sl), tp: Number(s.tp), orderType: s.orderType === "market" ? "market" : "limit", signalId: s.id, n: Date.now() });
     const done = s.state && !["pending", "active", "filled"].includes(s.state);
     notify(done ? `This ${s.pair} signal already ended (${s.state}). Values are loaded for reference only.` : `${s.pair} ${s.direction === "long" ? "BUY" : "SELL"} limit loaded: entry ${s.entry}, SL ${s.sl}, TP ${s.tp}. Edit anything, then press Place order. Nothing has been placed.`, done ? "info" : "good");
     // eslint-disable-next-line react-hooks/exhaustive-deps
