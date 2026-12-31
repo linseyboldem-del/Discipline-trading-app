@@ -53,7 +53,7 @@ export default function Backtest() {
   async function compareEngines() {
     if (!pair) return;
     setBusy(true); setErr(""); setR(null); setCmp(null);
-    const list = [["primary", "Primary (redesigned: true unicorn, market/limit entries)"], ["classic", "Classic (previous engine)"]];
+    const list = [["primary", "Primary (redesigned: true unicorn, market/limit entries)"], ["silverbullet", "Silver Bullet (FVG in the 03-04 / 10-11 / 14-15 NY windows)"], ["classic", "Classic (previous engine)"]];
     setEngCmp(list.map(([id, label]) => ({ id, label, r: null })));
     for (const [id] of list) {
       try { const r = await api.backtest(pair, step, minGrade, costAtr, entryFrac, profile, id); setEngCmp((c) => c.map((x) => (x.id === id ? { ...x, r } : x))); }
@@ -92,10 +92,10 @@ export default function Backtest() {
         <div><p className="text-xs text-muted mb-1">Signal profile</p>
           <select className="input" value={profile} onChange={(e) => setProfile(e.target.value)}><option value="strict">Strict (today)</option><option value="balanced">Balanced</option><option value="wide">Wide</option></select></div>
         <div><p className="text-xs text-muted mb-1">Signal engine</p>
-          <select className="input" value={engine} onChange={(e) => setEngine(e.target.value)}><option value="primary">Primary (default)</option><option value="classic">Classic (previous engine)</option></select></div>
+          <select className="input" value={engine} onChange={(e) => setEngine(e.target.value)}><option value="primary">Primary (default)</option><option value="silverbullet">Silver Bullet (time-boxed FVG)</option><option value="classic">Classic (previous engine)</option></select></div>
         <button onClick={run} disabled={busy || !pair} className="btn-primary flex items-center gap-2"><Play size={15} /> {busy ? "Replaying history…" : "Run backtest"}</button>
         <button onClick={compare} disabled={busy || !pair} className="btn-secondary" title="Runs the same history three times, once per entry placement">Compare entry placements</button>
-        <button onClick={compareEngines} disabled={busy || !pair} className="btn-secondary" title="Runs the same history through the redesigned and the previous engine">Compare engines</button>
+        <button onClick={compareEngines} disabled={busy || !pair} className="btn-secondary" title="Runs the same history through all three engines">Compare engines</button>
       </div>
       {engCmp && (
         <div className="card text-sm">

@@ -53,7 +53,7 @@ async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C",
     while (di < d1.length && tms(d1[di].time) <= now) di++;
     while (hi < h4.length && tms(h4[hi].time) <= now) hi++;
     // analyze() drops the newest candle (it may still be forming), so hand it candle i+1 as that forming one
-    const res = analyzeWith(engine, pair, { M15: m15.slice(Math.max(0, i - 440), i + 2), H4: h4.slice(Math.max(0, hi - 160), hi), D1: d1.slice(Math.max(0, di - 70), di) }, { ...profileOpts(profile), skipStale: true, entryFrac });
+    const res = analyzeWith(engine, pair, { M15: m15.slice(Math.max(0, i - 440), i + 2), H4: h4.slice(Math.max(0, hi - 160), hi), D1: d1.slice(Math.max(0, di - 70), di) }, { ...profileOpts(profile), skipStale: true, entryFrac, ...(engine === "silverbullet" ? { sbValidMin: Math.max(45, step * 15 + 15) } : {}) }); // the Silver Bullet is only valid ~45 min: keep it detectable between replay steps
     if (res.skipped || (rank[res.grade] || 0) < (rank[minGrade] || 1)) continue;
     const key = String(res.candleTime); if (seen.has(key)) continue; // frozen at first detection, like the live scanner
     seen.set(key, { res, idx: i });

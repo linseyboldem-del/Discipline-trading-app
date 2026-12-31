@@ -149,10 +149,11 @@ function ingestRouter(db) {
   }));
 
   r.post("/ticks", wrap(async (req, res) => {
-    const { quotes, specs, bridge, account, closed_deals, results } = req.body || {};
+    const { quotes, specs, bridge, account, closed_deals, results, order_events } = req.body || {};
     mk.noteBridge(bridge);
     if (account) Relay.setBridgeAccount(account);
     if (Array.isArray(results)) await Relay.applyResults(db, results).catch((e) => console.error("[relay] results:", e.message));
+    if (Array.isArray(order_events)) await Relay.applyOrderEvents(db, order_events).catch((e) => console.error("[relay] order events:", e.message));
     if (Array.isArray(closed_deals)) await Relay.applyClosedDeals(db, closed_deals).catch((e) => console.error("[relay] deals:", e.message));
     if (!Array.isArray(quotes)) return res.status(400).json({ error: "quotes array required" });
     if (Array.isArray(specs)) mk.setSpecs(specs);
@@ -163,6 +164,7 @@ function ingestRouter(db) {
     const want = mk.getWants([...(result.activePairs || []), ...(await Alerts.pairs(db).catch(() => []))]);
     want.scanPairs = await scanPairs(db);
     want.watchTickets = await Relay.watchTickets(db).catch(() => []);
+    want.watchOrders = await Relay.watchOrders(db).catch(() => []);
     want.commands = await Relay.claim(db).catch((e) => { console.error("[relay] claim:", e.message); return []; });
     res.json({ accepted, filled: result.filled || 0, closed: result.closed || 0, want });
   }));

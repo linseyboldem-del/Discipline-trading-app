@@ -86,6 +86,13 @@ async function onResult(db, cmd, res) {
     } else {
       await db.from("paper_positions").update({ status: "cancelled", relay_state: "failed", relay_error: String(res.error || "MT5 rejected the order").slice(0, 300) }).eq("id", pos.id).eq("status", "pending");
     }
+  } else if (cmd.type === "pending_open") {
+    // a resting MT5 order (limit / stop). The position stays "pending"; MT5 owns the fill, which arrives later as an order event.
+    if (res.ok) await db.from("paper_positions").update({ mt5_order: res.order, relay_state: "working", relay_error: null }).eq("id", pos.id).eq("status", "pending");
+    else await db.from("paper_positions").update({ status: "cancelled", relay_state: "failed", relay_error: String(res.error || "MT5 rejected the pending order").slice(0, 300) }).eq("id", pos.id).eq("status", "pending");
+  } else if (cmd.type === "cancel_order") {
+    if (res.ok) await db.from("paper_positions").update({ status: "cancelled", relay_state: "cancelled", relay_error: null }).eq("id", pos.id).eq("status", "pending");
+    else await db.from("paper_positions").update({ relay_state: "working", relay_error: String(res.error || "Cancel failed").slice(0, 300) }).eq("id", pos.id).eq("status", "pending");
   } else if (cmd.type === "close") {
     if (res.ok) await require("./paperEngine").applyRelayClose(db, pos, res, cmd.payload || {});
     else await db.from("paper_positions").update({ relay_state: "live", relay_error: String(res.error || "Close failed").slice(0, 300) }).eq("id", pos.id).eq("status", "open");
@@ -127,4 +134,44 @@ async function applyClosedDeals(db, deals) {
   return n;
 }
 
-module.exports = { setBridgeAccount, bridgeAccount, resolve, enqueue, claim, applyResults, watchTickets, applyClosedDeals, _reset, CMD_TTL_MS };
+// MT5 order numbers the bridge should report on (resting orders that may have filled, expired or been cancelled inside MT5).
+async function watchOrders(db) {
+  const { data } = await db.from("paper_positions").select("mt5_order").eq("status", "pending").not("mt5_order", "is", null);
+  return (data || []).map((p) => Number(p.mt5_order)).filter(Boolean).slice(0, 50);
+}
+
+// The bridge reports what happened to resting orders: { order, state: "filled"|"cancelled"|"expired", ticket?, price?, volume? }
+async function applyOrderEvents(db, events) {
+  let n = 0;
+  for (const e of Array.isArray(events) ? events : []) {
+    const { data: pos } = await db.from("paper_positions").select("*").eq("mt5_order", e.order).eq("status", "pending").maybeSingle();
+    if (!pos) continue;
+    if (e.state === "filled" && e.ticket) {
+      const price = Number(e.price) || Number(pos.entry_price), lots = Number(e.volume) || Number(pos.lots);
+      const { data: opened } = await db.from("paper_positions").update({ status: "open", entry_price: price, lots, opened_at: new Date().toISOString(), mt5_ticket: e.ticket, relay_state: "live", relay_error: null }).eq("id", pos.id).eq("status", "pending").select("*").maybeSingle();
+      if (opened) { const id = await require("./paperEngine").journalOpenExported(db, opened, new Date()); if (id) await db.from("paper_positions").update({ trade_id: id }).eq("id", pos.id); n++; }
+    } else if (e.state === "cancelled" || e.state === "expired") {
+      const { data: gone } = await db.from("paper_positions").update({ status: "cancelled", relay_state: e.state, relay_error: e.state === "expired" ? "The order expired in MT5 before it filled." : null }).eq("id", pos.id).eq("status", "pending").select("id").maybeSingle();
+      if (gone) n++;
+    }
+  }
+  return n;
+}
+
+// Resting MT5 orders that never filled are cancelled after ORDER_MAX_AGE_HOURS so a stale plan cannot fill days later.
+async function cancelStaleOrders(db, now = new Date(), maxAgeHours = Number(process.env.PENDING_ORDER_MAX_HOURS) || 12) {
+  if (process.env.DISABLE_EXECUTION === "1") return 0;
+  const cutoff = new Date(now.getTime() - maxAgeHours * 3600 * 1000).toISOString();
+  const { data } = await db.from("paper_positions").select("*").eq("status", "pending").eq("relay_state", "working").lt("created_at", cutoff);
+  let n = 0;
+  for (const pos of data || []) {
+    const relay = await resolve(db, pos.user_id);
+    if (!relay.active || String(relay.account.login) !== String(pos.relay_login)) continue;
+    const { data: mark } = await db.from("paper_positions").update({ relay_state: "cancelling" }).eq("id", pos.id).eq("relay_state", "working").select("id").maybeSingle();
+    if (!mark) continue;
+    await enqueue(db, { userId: pos.user_id, positionId: pos.id, type: "cancel_order", relay, payload: { order: Number(pos.mt5_order), symbol: pos.pair } }); n++;
+  }
+  return n;
+}
+
+module.exports = { watchOrders, applyOrderEvents, cancelStaleOrders, setBridgeAccount, bridgeAccount, resolve, enqueue, claim, applyResults, watchTickets, applyClosedDeals, _reset, CMD_TTL_MS };

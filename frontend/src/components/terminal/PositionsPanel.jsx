@@ -61,7 +61,7 @@ export default function PositionsPanel({ account, open, pending, closed, quotes,
               const q = quotes[p.pair];
               return (
                 <tr key={p.id} onClick={() => onSelect(p.pair)}>
-                  <td><b>{p.pair}</b>{p.relay_state && <span className={`tm-mt5 ${p.relay_error ? "err" : ""}`} title={p.relay_error || `MT5 ticket ${p.mt5_ticket || "pending"}`}>MT5{p.relay_state === "sending" ? " · sending…" : p.relay_state === "closing" ? " · closing…" : ""}</span>}{p.relay_error && p.status !== "closed" && <div className="tm-relay-err">{p.relay_error}</div>}</td>
+                  <td><b>{p.pair}</b>{p.relay_state && <span className={`tm-mt5 ${p.relay_error ? "err" : ""}`} title={p.relay_error || `MT5 ticket ${p.mt5_ticket || "pending"}`}>MT5{p.relay_state === "sending" ? " · sending…" : p.relay_state === "closing" ? " · closing…" : p.relay_state === "working" ? " · resting in MT5" : p.relay_state === "cancelling" ? " · cancelling…" : ""}</span>}{p.relay_error && p.status !== "closed" && <div className="tm-relay-err">{p.relay_error}</div>}</td>
                   <td className={p.direction === "long" ? "up" : "down"}>{p.direction === "long" ? "BUY" : "SELL"}{tab === "pending" ? ` ${p.order_type}` : ""}</td>
                   <td>{Number(p.lots).toFixed(2)}</td>
                   <td>{fmtPrice(p.entry_price, sp)}{tab === "closed" ? ` → ${fmtPrice(p.close_price, sp)}` : ""}</td>

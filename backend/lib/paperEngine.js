@@ -196,7 +196,8 @@ async function placeOrder(db, userId, input, now = new Date()) {
 
   const ctx = await loadContext(db, userId, now);
   if (ctx.relay?.blocked) throw new OrderError(ctx.relay.blocked, 409);
-  if (ctx.relay?.active && orderType !== "market") throw new OrderError("Pending orders are not sent to MT5. Use a market order, or disarm MT5 to paper trade.", 422);
+  // Resting (limit / stop) orders go to MT5 only on a DEMO account for now; a real-money account still takes market orders only.
+  if (ctx.relay?.active && orderType !== "market" && ctx.relay.live) throw new OrderError("Limit and stop orders are not sent to a REAL-money MT5 account yet. Use a market order, or use the demo account.", 422);
 
   let lots = num(input.lots);
   if (!(lots > 0)) {
@@ -235,7 +236,9 @@ async function placeOrder(db, userId, input, now = new Date()) {
 
   if (ctx.relay?.active) {
     try {
-      await Relay.enqueue(db, { userId, positionId: data.id, type: "open", relay: ctx.relay, payload: { symbol: pair, side: direction === "long" ? "buy" : "sell", volume: lots, sl, tp, comment: String(data.id).slice(0, 8) } });
+      const base = { symbol: pair, side: direction === "long" ? "buy" : "sell", volume: lots, sl, tp, comment: String(data.id).slice(0, 8) };
+      if (orderType === "market") await Relay.enqueue(db, { userId, positionId: data.id, type: "open", relay: ctx.relay, payload: base });
+      else await Relay.enqueue(db, { userId, positionId: data.id, type: "pending_open", relay: ctx.relay, payload: { ...base, order_type: orderType, price } });
     } catch (e) {
       await db.from("paper_positions").update({ status: "cancelled", relay_state: "failed", relay_error: e.message }).eq("id", data.id);
       throw new OrderError("Could not queue the order for MT5: " + e.message, 500);
@@ -275,6 +278,7 @@ async function modifyLevels(db, userId, id, input) {
     if (tp != null && (long ? tp <= entry : tp >= entry)) throw new OrderError("Take profit must be beyond entry");
   }
   if (pos.relay_state === "sending" || pos.relay_state === "closing") throw new OrderError("Wait for MT5 to confirm this order first", 409);
+  if (pos.status === "pending" && pos.relay_state) throw new OrderError("This order is resting inside MT5. Cancel it and place it again to change its levels.", 409);
   let relay = null;
   if (pos.relay_state && pos.status === "open") {
     relay = await Relay.resolve(db, userId);
@@ -357,6 +361,16 @@ async function closeAll(db, userId, now = new Date()) {
 async function cancelPending(db, userId, id) {
   const pos = await ownPosition(db, userId, id);
   if (pos.status !== "pending") throw new OrderError("Order is not pending", 409);
+  if (pos.relay_state === "working" && pos.mt5_order) {
+    // a resting order inside MT5: ask the bridge to remove it; the position is cancelled once MT5 confirms
+    const relay = await Relay.resolve(db, userId);
+    if (!relay.active) throw new OrderError(relay.blocked || "MT5 is not available to cancel this order", 409);
+    if (String(relay.account.login) !== String(pos.relay_login)) throw new OrderError("This order belongs to a different MT5 account", 409);
+    const { data: mark } = await db.from("paper_positions").update({ relay_state: "cancelling" }).eq("id", id).eq("relay_state", "working").select("id").maybeSingle();
+    if (!mark) throw new OrderError("This order is already being cancelled", 409);
+    await Relay.enqueue(db, { userId, positionId: id, type: "cancel_order", relay, payload: { order: Number(pos.mt5_order), symbol: pos.pair } });
+    return { ok: true, pending: true };
+  }
   if (pos.relay_state) throw new OrderError("This order is already being sent to MT5 and cannot be cancelled here", 409);
   const { error } = await db.from("paper_positions").update({ status: "cancelled" }).eq("id", id).eq("status", "pending");
   if (error) throw new OrderError(error.message, 500);

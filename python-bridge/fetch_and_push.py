@@ -61,6 +61,7 @@ MAX_LOTS = float(os.getenv("MAX_LOTS", "2.0") or 2.0)                    # refus
 MAX_OPENS_PER_HOUR = int(os.getenv("MAX_OPENS_PER_HOUR", "30") or 30)    # refuse to open more than this many positions per hour
 _open_times = []
 RETCODE_OK = 10009
+RETCODE_PLACED = 10008  # some brokers answer a resting order with 'placed' instead of 'done'
 
 
 def tf_map():
@@ -251,7 +252,7 @@ def execute(m, cmd, acct, now=None):
         return refuse(cmd, "AutoTrading is disabled in MT5. Press the AutoTrading button in the toolbar.")
 
     t = cmd.get("type")
-    if t == "open":
+    if t in ("open", "pending_open"):
         try:
             lots = float(cmd.get("volume"))
         except (TypeError, ValueError):
@@ -291,6 +292,52 @@ def execute(m, cmd, acct, now=None):
             ticket = deals[0].position_id if deals else res.order
             print(f"  > OPENED {cmd['side'].upper()} {vol} {sym} @ {res.price} ticket {ticket} (account {acct['login']})")
             return {"id": cmd["id"], "ok": True, "ticket": int(ticket), "price": float(res.price), "volume": float(res.volume or vol)}
+
+        if t == "pending_open":
+            # a resting LIMIT / STOP order. Demo accounts only: the bridge refuses it on a real-money account whatever the app says.
+            if acct["trade_mode"] == "real":
+                return refuse(cmd, "Resting orders are not allowed on a real-money account.")
+            m.symbol_select(sym, True)
+            info, tick = m.symbol_info(sym), m.symbol_info_tick(sym)
+            if info is None or tick is None:
+                return refuse(cmd, f"No price for {sym} in MT5.")
+            buy = cmd["side"] == "buy"
+            kind = cmd.get("order_type")
+            if kind not in ("limit", "stop"):
+                return refuse(cmd, f"Unknown pending order type {kind}")
+            price = round(float(cmd["price"]), info.digits)
+            # the order must rest on the correct side of the market, or MT5 would fill it at once (or reject it)
+            ref_ask, ref_bid = tick.ask, tick.bid
+            if (kind == "limit" and ((buy and price >= ref_ask) or (not buy and price <= ref_bid))) or (kind == "stop" and ((buy and price <= ref_ask) or (not buy and price >= ref_bid))):
+                return refuse(cmd, f"The {kind} price {price} is on the wrong side of the current price ({ref_bid}/{ref_ask}). Nothing was sent.")
+            otype = {("buy", "limit"): m.ORDER_TYPE_BUY_LIMIT, ("sell", "limit"): m.ORDER_TYPE_SELL_LIMIT,
+                     ("buy", "stop"): m.ORDER_TYPE_BUY_STOP, ("sell", "stop"): m.ORDER_TYPE_SELL_STOP}[("buy" if buy else "sell", kind)]
+            step = info.volume_step or 0.01
+            vol = round(round(float(cmd["volume"]) / step) * step, 8)
+            req = {
+                "action": m.TRADE_ACTION_PENDING, "symbol": sym, "volume": vol, "type": otype, "price": price,
+                "sl": round(float(cmd["sl"]), info.digits), "deviation": 20, "magic": MAGIC,
+                "comment": f"disc {cmd.get('comment', '')}"[:30], "type_time": m.ORDER_TIME_GTC, "type_filling": m.ORDER_FILLING_RETURN,
+            }
+            if cmd.get("tp"):
+                req["tp"] = round(float(cmd["tp"]), info.digits)
+            res = m.order_send(req)
+            if res is None:
+                return refuse(cmd, f"order_send failed: {m.last_error()}")
+            if res.retcode not in (RETCODE_OK, RETCODE_PLACED):
+                return refuse(cmd, f"MT5 rejected the pending order: {res.retcode} {res.comment}")
+            print(f"  > PENDING {cmd['side'].upper()} {kind.upper()} {vol} {sym} @ {price} order {res.order} (account {acct['login']})")
+            return {"id": cmd["id"], "ok": True, "order": int(res.order), "price": price, "volume": vol}
+
+        if t == "cancel_order":
+            orders = m.orders_get(ticket=int(cmd["order"]))
+            if not orders:
+                return refuse(cmd, "Order not found in MT5 (it may have just filled or expired).")
+            res = m.order_send({"action": m.TRADE_ACTION_REMOVE, "order": int(cmd["order"])})
+            if res is None or res.retcode not in (RETCODE_OK, RETCODE_PLACED):
+                return refuse(cmd, f"MT5 rejected the cancel: {getattr(res, 'retcode', '')} {getattr(res, 'comment', m.last_error())}")
+            print(f"  > CANCELLED order {cmd['order']}")
+            return {"id": cmd["id"], "ok": True}
 
         if t in ("close", "modify"):
             pos = m.positions_get(ticket=int(cmd["ticket"]))
@@ -344,6 +391,32 @@ def collect_closed(m, tickets):
             out.append({"ticket": int(t), "price": float(last.price), "profit": deal_pnl(m, last), "reason": reason})
         except Exception as e:
             print(f"  ! could not check ticket {t}: {e}")
+    return out
+
+
+def collect_order_events(m, orders):
+    """What happened to resting orders the app is tracking: still working (no event), filled, cancelled or expired."""
+    out = []
+    for o in orders:
+        try:
+            if m.orders_get(ticket=int(o)):
+                continue  # still resting
+            hist = m.history_orders_get(ticket=int(o)) or []
+            if not hist:
+                continue
+            h = hist[0]
+            if h.state == m.ORDER_STATE_FILLED or h.state == m.ORDER_STATE_PARTIAL:
+                pos_id = int(h.position_id)
+                deals = [d for d in (m.history_deals_get(position=pos_id) or []) if d.entry == m.DEAL_ENTRY_IN]
+                price = float(deals[0].price) if deals else float(h.price_current or h.price_open)
+                vol = sum(float(d.volume) for d in deals) if deals else float(h.volume_initial)
+                out.append({"order": int(o), "state": "filled", "ticket": pos_id, "price": price, "volume": vol})
+            elif h.state == m.ORDER_STATE_EXPIRED:
+                out.append({"order": int(o), "state": "expired"})
+            elif h.state in (m.ORDER_STATE_CANCELED, m.ORDER_STATE_REJECTED):
+                out.append({"order": int(o), "state": "cancelled"})
+        except Exception as e:
+            print(f"  ! could not check order {o}: {e}")
     return out
 
 
@@ -433,6 +506,11 @@ def main():
                 closed_deals = collect_closed(mt5, tracked)
                 if closed_deals:
                     payload["closed_deals"] = closed_deals
+            watched_orders = want.get("watchOrders", [])
+            if watched_orders:
+                order_events = collect_order_events(mt5, watched_orders)
+                if order_events:
+                    payload["order_events"] = order_events
             need = set(want.get("needSpecs", [])) | set(fresh)
             if loop_start - last_spec >= SPEC_SECONDS or need:
                 targets = symbols if loop_start - last_spec >= SPEC_SECONDS else [s for s in symbols if s in need]

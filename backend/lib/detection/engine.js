@@ -236,6 +236,94 @@ function gradeOfPullback(ctx, s, tg, biasInfo) {
   return { score, grade, pts, session: sess };
 }
 
+// ── Model 3: SILVER BULLET (ICT) ────────────────────────────────────────────────────────────────────────────
+// A time-boxed FVG entry. Three one-hour windows a day (New York time): 03-04 London, 10-11 NY AM, 14-15 NY PM.
+//   1. DISPLACEMENT inside the window: a strong candle that also breaks the recent internal swing, leaving a Fair Value Gap.
+//   2. ENTRY       limit order in that FVG (entryFrac: 0 = edge, 0.5 = consequent encroachment / middle).
+//   3. STOP        beyond the displacement leg (the candle before the gap), plus an ATR buffer.
+//   4. TARGET      the next opposing liquidity (shared targets()), TP1 = 1R.
+//   5. EXTRA       a liquidity sweep just before the move scores a point; trading with the Daily / H4 trend scores more.
+// Candle times are broker server time = New York + 7 h (see killzone.js), so NY hour = server hour - 7.
+const SB_WINDOWS = [[3, 4, "London Silver Bullet (03-04 NY)"], [10, 11, "NY AM Silver Bullet (10-11 NY)"], [14, 15, "NY PM Silver Bullet (14-15 NY)"]];
+const sbWindow = (t) => { const h = (new Date(tms(t)).getUTCHours() - 7 + 24) % 24; const w = SB_WINDOWS.find(([a, b]) => h >= a && h < b); return w ? w[2] : null; };
+
+// shared plan lifecycle for FVG-entry models: has price already been through the plan since the setup candle?
+function planLifecycle(ctx, dir, zone, entry, sl, risk, startIdx) {
+  const { c, atr, n, o } = ctx, last = n - 1, A = atr[last], fb = A * 0.03;
+  let fillIdx = -1;
+  for (let q = startIdx + 1; q <= last; q++) {
+    const hitSL = dir === -1 ? c[q].high >= sl : c[q].low <= sl;
+    if (fillIdx < 0) {
+      if (hitSL) return { rejected: "stop level hit before the entry filled" };
+      if (dir === -1 ? c[q].close > zone.hi + A * 0.05 : c[q].close < zone.lo - A * 0.05) return { rejected: "closed through the zone before filling" };
+      if (dir === -1 ? c[q].high >= entry + fb : c[q].low <= entry - fb) fillIdx = q;
+      else if (dir === -1 ? c[q].low <= entry - risk : c[q].high >= entry + risk) return { rejected: "price ran to 1R without coming back to the entry" };
+    }
+    if (fillIdx >= 0) { if (hitSL) return { rejected: "stopped out after the fill" }; if (dir === -1 ? c[q].low <= entry - risk : c[q].high >= entry + risk) return { rejected: "TP1 already reached: setup used" }; }
+  }
+  const state = fillIdx >= 0 ? (last - fillIdx <= 3 ? "active" : null) : "pending";
+  if (!state) return { rejected: "filled earlier and running: not a new entry" };
+  if (state === "pending" && Math.abs(entry - c[last].close) > A * o.maxAway) return { rejected: "price is too far from the entry zone" };
+  let mode = "limit", limitPrice = null, note = "", ent = entry, rsk = risk;
+  if (state === "active" && !o.classic) {
+    const px = c[last].close, fm = ((px - entry) * dir) / risk, mRisk = Math.abs(px - sl);
+    if (fm > o.chaseR) return { rejected: `price already ran ${fm.toFixed(1)}R from the entry: do not chase` };
+    if (fm < -0.5) return { rejected: "price is pushing through the zone without reacting" };
+    if (mRisk < A * o.minRisk || mRisk > A * o.maxRisk) return { rejected: `market entry risk ${(mRisk / A).toFixed(1)} ATR is outside ${o.minRisk}-${o.maxRisk} ATR` };
+    mode = "market"; limitPrice = entry; ent = px; rsk = mRisk; note = `Price already touched the limit level ${entry}. Enter at market (about ${px}); risk and targets are recalculated from there.`;
+  }
+  return { state, fillIdx, entry: ent, risk: rsk, entryMode: mode, limitPrice, entryNote: note };
+}
+
+function buildSilverBullets(ctx, dir) {
+  const { c, atr, n, o, fun, pools } = ctx, last = n - 1, A = atr[last], res = [];
+  const barSec = (tms(c[last].time) - tms(c[last - 1].time)) / 1000 || 900, maxAge = Math.max(3, Math.ceil((o.sbValidMin * 60) / barSec));
+  for (let i = last - 1; i >= Math.max(last - maxAge - 1, 8); i--) {
+    const win = sbWindow(c[i + 1].time); if (!win) continue;                       // the gap must COMPLETE inside a window
+    const a = c[i - 1], b = c[i + 1], m = c[i];
+    const gap = dir === 1 ? (a.high < b.low ? { lo: a.high, hi: b.low } : null) : (a.low > b.high ? { lo: b.high, hi: a.low } : null);
+    if (!gap || gap.hi - gap.lo < A * 0.1) continue;
+    if (dir === 1 ? m.close <= m.open : m.close >= m.open) continue;
+    const body = Math.abs(m.close - m.open); if (body < A * o.sbBody) continue;   // displacement: a real candle, not drift
+    const prior = c.slice(i - 6, i), brokeLvl = dir === 1 ? Math.max(...prior.map((x) => x.high)) : Math.min(...prior.map((x) => x.low));
+    if (dir === 1 ? m.close <= brokeLvl : m.close >= brokeLvl) continue;           // and it must break the recent internal swing
+    fun.sbGaps = (fun.sbGaps || 0) + 1;
+    if (c.slice(i + 2).some((x) => (dir === 1 ? x.close < gap.lo : x.close > gap.hi))) { res.push({ rejected: "the gap was closed through" }); continue; } // gap already invalidated
+    // optional liquidity sweep just before the move: a pool taken by a wick that closed back
+    let sw = null; const need = dir === 1 ? "sell" : "buy";
+    for (const p of pools) { if (p.side !== need) continue; for (let q = Math.max(0, i - 14); q <= i; q++) if (dir === 1 ? (c[q].low < p.price && c[q].close > p.price) : (c[q].high > p.price && c[q].close < p.price)) { sw = { pool: p, idx: q }; break; } if (sw) break; }
+    const zone = { lo: gap.lo, hi: gap.hi, type: "Fair Value Gap (Silver Bullet)" };
+    if (zone.hi - zone.lo > A * 2.5) { if (dir === -1) zone.hi = zone.lo + A * 2.5; else zone.lo = zone.hi - A * 2.5; }
+    const fr = Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
+    const entry = dir === -1 ? zone.lo + fr * (zone.hi - zone.lo) : zone.hi - fr * (zone.hi - zone.lo);
+    const buf = Math.max(A * o.slBuf, 0), legExt = dir === 1 ? Math.min(a.low, m.low) : Math.max(a.high, m.high);
+    let sl = dir === 1 ? legExt - buf : legExt + buf, risk = Math.abs(sl - entry);
+    if (risk < A * o.minRisk) { risk = A * o.minRisk; sl = entry - dir * risk; }
+    if (risk > A * o.maxRisk) { res.push({ rejected: `stop too wide (${(risk / A).toFixed(1)} ATR)` }); continue; }
+    fun.planned++;
+    const lc = planLifecycle(ctx, dir, zone, entry, sl, risk, i + 1);
+    if (lc.rejected) { res.push({ rejected: lc.rejected }); continue; }
+    fun.alive++;
+    const pool = sw ? sw.pool : { i: -999, kind: "bos", price: brokeLvl, side: dir === 1 ? "buy" : "sell" };
+    res.push({ model: "sb", sbWindow: win, swept: !!sw, dir, pool, sweepIdx: sw ? sw.idx : i, reclaimIdx: sw ? sw.idx : i, extPx: sw ? (dir === 1 ? c[sw.idx].low : c[sw.idx].high) : brokeLvl, ref: { price: brokeLvl, i: i - 1 },
+      mssIdx: i, disp: body >= A * 1.0, zone, unicorn: false, confl: false, brk: null, fvg: true, ob: false, entry: lc.entry, sl, risk: lc.risk, state: lc.state, fillIdx: lc.fillIdx, entryMode: lc.entryMode, limitPrice: lc.limitPrice, entryNote: lc.entryNote });
+  }
+  return res;
+}
+
+function gradeOfSB(ctx, s, tg, biasInfo) {
+  const minScore = ctx.o.minScore ?? 5, { c } = ctx, pts = []; let score = 0;
+  const add = (p, t) => { score += p; pts.push(`+${p} ${t}`); };
+  add(2, `${s.sbWindow}: displacement leaves a fair value gap`);
+  add(s.disp ? 2 : 1, s.disp ? "strong displacement candle breaking the recent swing" : "displacement candle breaking the recent swing");
+  if (s.swept) add(2, `${s.dir === 1 ? "sell-side" : "buy-side"} liquidity swept just before the move`);
+  if (biasInfo.d1 === s.dir) add(2, "Daily trend agrees"); if (biasInfo.h4 === s.dir) add(1, "H4 trend agrees");
+  if (biasInfo.discount) add(1, s.dir === 1 ? "entry in the discount half of the H4 range" : "entry in the premium half of the H4 range");
+  if (tg.tp2.rr >= 3) add(1, `target ${tg.tp2.rr.toFixed(1)}R away`);
+  const grade = score >= 8 ? "A" : score >= 6 ? "B" : score >= minScore ? "C" : null; // max 10
+  return { score, grade, pts, session: getSessionFromServerTime(new Date(tms(c[s.mssIdx].time))) };
+}
+
 // next liquidity beyond the entry in the trade direction → TP2 / TP3
 function targets(ctx, s) {
   const { c, atr, n, o, h4, d1 } = ctx, A = atr[n - 1], dir = s.dir, side = dir === -1 ? "sell" : "buy", out = [];
@@ -289,8 +377,9 @@ function staleReason(c, tfSec, now) {
 
 const fr_of = (o) => Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
 function analyze(pair, tf, opts = {}) {
-  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, pullback: false, pbWin: 40, pbLeg: 1.8, chaseR: 0.5, classic: false, ...opts };
-  const entryKey = tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey];
+  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, pullback: false, pbWin: 40, pbLeg: 1.8, chaseR: 0.5, classic: false, sb: false, sbBody: 0.5, sbValidMin: 45, ...opts };
+  if (o.sb && opts.minRR == null) o.minRR = 1.5; // the Silver Bullet aims for the nearest liquidity, so it accepts a nearer target
+  const entryKey = o.sb && tf.M5 && tf.M5.length >= 120 ? "M5" : tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey]; // the Silver Bullet works best on M5
   if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
   if (!d1 && !h4) return { pair, skipped: true, reason: "Need D1 or H4 candles for the trend bias" };
@@ -304,6 +393,19 @@ function analyze(pair, tf, opts = {}) {
   for (const dir of [-1, 1]) {
     const counter = bD.dir === -dir;      // trading against the Daily trend
     if (counter && (o.counterTrend === "block" || (o.counterTrend === "h4" && b4.dir !== dir))) { fun.blockedByDaily++; rejects.push(`${dir === 1 ? "long" : "short"} setups ignored: Daily trend is ${bD.dir === 1 ? "up" : "down"}${o.counterTrend === "h4" ? " and H4 does not agree" : ""}`); continue; }
+    if (o.sb) { // Silver Bullet engine: only this model
+      for (const s of buildSilverBullets(ctx, dir)) {
+        if (s.rejected) { rejects.push(s.rejected); continue; }
+        const tg = targets(ctx, s); if (tg.rejected) { rejects.push(tg.rejected); continue; }
+        const bias = { d1: bD.dir, h4: b4.dir, discount: dir === 1 ? s.entry < rMid : s.entry > rMid };
+        const g = gradeOfSB(ctx, s, tg, bias); if (!g.grade) { rejects.push(`score ${g.score} below ${o.minScore}`); continue; }
+        fun.graded++;
+        let grade = g.grade; if (counter && grade === "A") grade = "B";
+        const cand = { s, tg, g: { ...g, grade }, bias, dir, counter };
+        if (!best || cand.g.score > best.g.score || (cand.g.score === best.g.score && cand.s.mssIdx > best.s.mssIdx)) best = cand;
+      }
+      continue;
+    }
     for (const s of buildSetups(ctx, dir)) {
       if (s.rejected) { rejects.push(s.rejected); continue; }
       const tg = targets(ctx, s); if (tg.rejected) { rejects.push(tg.rejected); continue; }
@@ -340,22 +442,22 @@ function analyze(pair, tf, opts = {}) {
   const reasoning = {
     htfBias: { direction: bD.dir === 1 ? "bullish" : bD.dir === -1 ? "bearish" : b4.dir === 1 ? "bullish" : b4.dir === -1 ? "bearish" : "ranging", basis: `Daily: ${bD.note}. H4: ${b4.note}.` },
     session: { name: g.session, inKillZone: KILL.includes(g.session) },
-    structureShift: s.model === "pullback" ? { type: "BOS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `Price closed ${s.dir === -1 ? "below" : "above"} the swing at ${f(s.ref.price)} with the trend${s.disp ? " and strong displacement" : ""}; waiting for the pullback into the zone.` } : { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the sweep, a candle closed ${s.dir === -1 ? "below" : "above"} the last internal swing at ${f(s.ref.price)} ${s.disp ? "with strong displacement" : "(weak displacement)"}.` },
-    liquiditySweep: s.model === "pullback" ? null : { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
+    structureShift: s.model === "pullback" || s.model === "sb" ? { type: "BOS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `Price closed ${s.dir === -1 ? "below" : "above"} the swing at ${f(s.ref.price)} with the trend${s.disp ? " and strong displacement" : ""}; waiting for the pullback into the zone.` } : { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the sweep, a candle closed ${s.dir === -1 ? "below" : "above"} the last internal swing at ${f(s.ref.price)} ${s.disp ? "with strong displacement" : "(weak displacement)"}.` },
+    liquiditySweep: s.model === "pullback" || (s.model === "sb" && !s.swept) ? null : { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
     orderBlock: s.ob ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Order block at the origin of the move.` } : null,
     fvg: s.fvg ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Fair value gap left by the displacement leg.` } : null,
     breaker: s.brk ? { direction: dirTxt, zone: [f(s.brk.lo), f(s.brk.hi)], detail: `Order block that price closed through, so it flipped into a ${dirTxt} breaker; it overlaps the fair value gap.` } : null,
     riskReward: { planned: Number(rr2.toFixed(2)), minimumRequired: o.minRR, meetsMinimum: rr2 >= o.minRR },
     plan, score: g.score, scorePoints: g.pts, counterTrend: !!best.counter,
     lifecycle: { state: s.state, createdAt: new Date().toISOString(), notified: {} },
-    gradeExplanation: `${s.model === "pullback" ? "Trend pullback · " : ""}Grade ${g.grade} · score ${g.score}/12. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
+    gradeExplanation: `${s.model === "pullback" ? "Trend pullback · " : s.model === "sb" ? "Silver Bullet · " : ""}Grade ${g.grade} · score ${g.score}/12. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
   };
   return {
-    pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.model === "pullback" ? "pullback" : s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
+    pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.model === "pullback" ? "pullback" : s.model === "sb" ? "silver_bullet" : s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
     entry: tidy(s.entry), stopLoss: tidy(s.sl), takeProfit: tidy(tg.tp2.price), plannedRR: Number(rr2.toFixed(2)),
     confluences: g.pts.map((x) => x.replace(/^\+\d+ /, "")).concat([`${s.entryMode === "market" ? "Market entry about" : "Limit entry"} ${tidy(s.entry)} in ${s.zone.type} ${tidy(s.zone.lo)}–${tidy(s.zone.hi)}`, `TP1 ${plan.tp1.price} (1R) · TP2 ${plan.tp2.price} (${plan.tp2.rr}R, ${plan.tp2.basis})${plan.tp3 ? ` · TP3 ${plan.tp3.price} (${plan.tp3.rr}R)` : ""}`]),
     reasoning, funnel: fun, candleTime: tms(c[s.mssIdx].time), state: s.state, plan, atr: atr[n - 1], lastCandleTime: lastT,
   };
 }
 
-module.exports = { staleReason, analyze, TF_SEC, atrSeries, pivots, biasOf, buildPools, targets, findFvgs, unbrokenSince, tidy, tms, KILL, fr_of };
+module.exports = { sbWindow, staleReason, analyze, TF_SEC, atrSeries, pivots, biasOf, buildPools, targets, findFvgs, unbrokenSince, tidy, tms, KILL, fr_of };

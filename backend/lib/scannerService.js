@@ -27,6 +27,7 @@ async function loadCandles(pair, timeframe, limit = 150) {
 const { analyzeWithClaude, enabled: aiEnabled } = require("./aiAnalyst");
 const News = require("./news");
 const { evaluatePlan } = require("./detection/outcome");
+const ENGINES = ["primary", "silverbullet", "classic"]; // all run on every scan; settings pick which one alerts
 const GRADE_RANK = { A: 3, B: 2, C: 1 };
 const LIVE = new Set(["pending", "filled"]);
 
@@ -71,9 +72,9 @@ async function userEngineOpts(userId) {
   return { ...profileOpts(prof), ...(ef != null ? { entryFrac: ef } : {}), _profile: prof };
 }
 
-// Which engine's signals drive alerts, the AI second opinion and the Terminal: "primary" (default) or "classic". Both engines always run and are always stored, so they can be compared.
+// Which engine's signals drive alerts, the AI second opinion and the Terminal: "primary" (default), "silverbullet" or "classic". Both engines always run and are always stored, so they can be compared.
 async function userActiveEngine(userId) {
-  try { const r = await supabaseAdmin.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); return r?.data?.data?.signal_engine === "classic" ? "classic" : "primary"; } catch { return "primary"; }
+  try { const r = await supabaseAdmin.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); return r?.data?.data?.["classic", "silverbullet"].includes(r?.data?.data?.signal_engine) ? r.data.data.signal_engine : "primary"; } catch { return "primary"; }
 }
 
 // Only one scan per user at a time: a slow scan (AI calls, cold database) must not overlap the next scheduled or manual one.
@@ -98,7 +99,7 @@ async function runScanForUserInner(userId) {
 
     try { await trackOutcomes(userId, pair, entryCandles, config); } catch (e) { console.error(`[scanner] outcome tracking failed for ${pair}:`, e.message); }
 
-    for (const engine of ["primary", "classic"]) {       // both engines run and store their signals; only the ACTIVE one sends alerts and asks the AI
+    for (const engine of ENGINES) {       // both engines run and store their signals; only the ACTIVE one sends alerts and asks the AI
     const result = analyzeWith(engine, pair, candlesByTimeframe, engineOpts);
     if (engine === "primary") results.push(result);
     const isActive = engine === activeEngine;
@@ -114,7 +115,7 @@ async function runScanForUserInner(userId) {
     const candleIso = new Date(result.candleTime).toISOString();
     // The same setup (same pair + same structure-shift candle) must stay ONE signal: levels are frozen at first detection.
     let exQ = supabaseAdmin.from("signals").select("id").eq("user_id", userId).eq("pair", result.pair).eq("candle_time", candleIso);
-    exQ = engine === "classic" ? exQ.like("model", "classic_%") : exQ.not("model", "like", "classic_%");
+    exQ = engine === "classic" ? exQ.like("model", "classic_%") : engine === "silverbullet" ? exQ.eq("model", "silver_bullet") : exQ.not("model", "like", "classic_%").neq("model", "silver_bullet");
     const { data: existing } = await exQ.limit(1);
     if (existing && existing.length) continue;
 
