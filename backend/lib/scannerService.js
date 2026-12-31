@@ -38,8 +38,11 @@ async function trackOutcomes(userId, pair, entryCandles, config, cache) {
     // signals written by the old engine have no plan and often a target closer than the stop: retire them
     if (!plan && sig.status === "new") { await supabaseAdmin.from("signals").update({ status: "expired" }).eq("id", sig.id); continue; }
     if (!plan || !lc || !LIVE.has(lc.state === "active" ? "filled" : lc.state)) continue;
-    const mss = new Date(sig.candle_time).getTime();
-    const ev = evaluatePlan({ direction: sig.direction, plan, mssTime: mss, candles: entryCandles.slice(0, -1) });
+    // A MARKET-entry plan was entered at the close of the detection candle, so it is replayed from THAT candle as already filled.
+    // (Replaying from the structure-shift candle would "fill" it earlier than it really was and could book a stop that never applied.)
+    const isMkt = plan.entryType === "market" && Number(plan.detectedAt) > 0;
+    const mss = isMkt ? Number(plan.detectedAt) : new Date(sig.candle_time).getTime();
+    const ev = evaluatePlan({ direction: sig.direction, plan, mssTime: mss, candles: entryCandles.slice(0, -1), prefilled: isMkt });
     const prev = lc.state; const next = ev.state === "filled" ? "active" : ev.state;
     if (next === prev && ev.stage === lc.stage) continue;
     const lifecycle = { ...lc, state: next, stage: ev.stage ?? lc.stage ?? 0, filledAt: ev.filledAt ? new Date(ev.filledAt).toISOString() : lc.filledAt, closedAt: ev.closedAt ? new Date(ev.closedAt).toISOString() : undefined, resultR: ev.resultR, note: ev.reason };
@@ -73,7 +76,16 @@ async function userActiveEngine(userId) {
   try { const r = await supabaseAdmin.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); return r?.data?.data?.signal_engine === "classic" ? "classic" : "primary"; } catch { return "primary"; }
 }
 
-async function runScanForUser(userId) {
+// Only one scan per user at a time: a slow scan (AI calls, cold database) must not overlap the next scheduled or manual one.
+const scanning = new Map();
+function runScanForUser(userId) {
+  if (scanning.has(userId)) return scanning.get(userId);
+  const p = runScanForUserInner(userId).finally(() => scanning.delete(userId));
+  scanning.set(userId, p);
+  return p;
+}
+
+async function runScanForUserInner(userId) {
   const { data: config, error: configErr } = await supabaseAdmin.from("scanner_config").select("*").eq("user_id", userId).maybeSingle();
   if (configErr) throw new Error(configErr.message);
   if (!config) throw new Error("No scanner_config found for this user. Set it up in Settings first.");

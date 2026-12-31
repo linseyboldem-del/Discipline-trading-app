@@ -333,7 +333,7 @@ function analyze(pair, tf, opts = {}) {
   const { s, tg, g } = best, dirTxt = s.dir === 1 ? "bullish" : "bearish", rr2 = Math.abs(tg.tp2.price - s.entry) / s.risk;
   const f = (x) => Number(x.toFixed(5)), planTp = (t) => (t ? { price: tidy(t.price), rr: Number(t.rr.toFixed(2)), basis: t.kind } : null);
   const plan = {
-    entryType: s.entryMode || "limit", limitPrice: s.limitPrice != null ? tidy(s.limitPrice) : null, entryNote: s.entryNote || "", entryPrice: tidy(s.entry), fillBuf: tidy(atr[n - 1] * 0.03), entryFrac: fr_of(o), zone: [tidy(s.zone.lo), tidy(s.zone.hi)], zoneType: s.zone.type, stopLoss: tidy(s.sl), riskATR: Number((s.risk / atr[n - 1]).toFixed(2)),
+    detectedAt: tms(c[n - 1].time), entryType: s.entryMode || "limit", limitPrice: s.limitPrice != null ? tidy(s.limitPrice) : null, entryNote: s.entryNote || "", entryPrice: tidy(s.entry), fillBuf: tidy(atr[n - 1] * 0.03), entryFrac: fr_of(o), zone: [tidy(s.zone.lo), tidy(s.zone.hi)], zoneType: s.zone.type, stopLoss: tidy(s.sl), riskATR: Number((s.risk / atr[n - 1]).toFixed(2)),
     tp1: planTp(tg.tp1), tp2: planTp(tg.tp2), tp3: planTp(tg.tp3), management: tg.tp3 ? "TP1: close 1/3 and move SL to entry · TP2: close 1/3 and move SL to TP1 · TP3: close the runner" : "TP1: close 1/2 and move SL to entry · TP2: close the rest", validBars: o.validBars,
   };
   const lastT = tms(c[n - 1].time);

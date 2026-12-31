@@ -182,8 +182,10 @@ function ingestRouter(db) {
       if (!PAIR_RE.test(b.pair || "") || !TFS.includes(b.timeframe) || !Array.isArray(b.candles)) continue;
       for (const c of b.candles) {
         const t = new Date(c.time);
-        if (isNaN(t)) continue;
-        rows.push({ pair: b.pair, timeframe: b.timeframe, candle_time: t.toISOString(), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume ?? null });
+        const o = Number(c.open), h = Number(c.high), l = Number(c.low), cl = Number(c.close);
+        // a broken candle (zero or non-numeric price, high below low) would poison every indicator and the signal engine: skip it
+        if (isNaN(t) || ![o, h, l, cl].every((v) => Number.isFinite(v) && v > 0) || h < Math.max(o, cl) - 1e-9 || l > Math.min(o, cl) + 1e-9) continue;
+        rows.push({ pair: b.pair, timeframe: b.timeframe, candle_time: t.toISOString(), open: o, high: h, low: l, close: cl, volume: c.volume ?? null });
       }
     }
     for (let i = 0; i < rows.length; i += 500) {
