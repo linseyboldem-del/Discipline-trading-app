@@ -79,8 +79,20 @@ function validate(j, ctx) {
   return null;
 }
 function parseJson(text) {
-  const m = String(text).match(/\{[\s\S]*\}/); if (!m) throw new Error("The AI did not return valid JSON");
-  return JSON.parse(m[0]);
+  let t = String(text).replace(/```(?:json)?/gi, "");
+  const a = t.indexOf("{"); if (a < 0) throw new Error("The AI did not return valid JSON");
+  t = t.slice(a);
+  const b = t.lastIndexOf("}");
+  if (b > 0) { try { return JSON.parse(t.slice(0, b + 1)); } catch { /* maybe truncated: repair below */ } }
+  // truncated answer (free models stop mid-way): keep every complete top-level key and close the object
+  let depth = 0, inStr = false, esc = false, lastComma = -1;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true; else if (c === "{" || c === "[") depth++; else if (c === "}" || c === "]") depth--; else if (c === "," && depth === 1) lastComma = i;
+  }
+  if (lastComma > 0) { try { return JSON.parse(t.slice(0, lastComma) + "}"); } catch { /* fall through */ } }
+  throw new Error("The AI did not return valid JSON");
 }
 
 async function callsToday(userId) {
@@ -106,10 +118,13 @@ async function analyzeWithClaude(userId, pair, candlesByTf, { trigger = "manual"
   try {
     const gap = 15000 - (Date.now() - lastCallAt); if (gap > 0) await new Promise((r) => setTimeout(r, gap));
     lastCallAt = Date.now();
-    const out = await llm.complete({ system: SYSTEM, user: ctx.text, maxTokens: 1200 });
+    let out;
+    for (let attempt = 0; attempt < 2; attempt++) {          // a free model sometimes cuts its answer short: ask once more, with more room
+      out = await llm.complete({ system: SYSTEM, user: ctx.text, maxTokens: attempt ? 2400 : 1200 });
+      try { j = parseJson(out.text); break; } catch (pe) { if (attempt) throw pe; await new Promise((r) => setTimeout(r, 4000)); }
+    }
     usage = { input_tokens: out.usage?.input, output_tokens: out.usage?.output };
     row.model = out.model;
-    j = parseJson(out.text);
   } catch (e) {
     if (/quota|rate limit|429/i.test(e.message)) { coolUntil = Date.now() + 10 * 60 * 1000; throw e; } // not stored: it is not an analysis result
     await supabaseAdmin.from("ai_analyses").insert({ ...row, verdict: "none", status: "error", reject_reason: String(e.message || e).slice(0, 300) });

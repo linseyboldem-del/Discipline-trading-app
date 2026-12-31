@@ -3,7 +3,7 @@ import { fetchRetry } from "./net";
 
 const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8787";
 
-async function authedFetch(path, options = {}) {
+async function authedFetch(path, options = {}, net = {}) {
   const {
     data: { session },
   } = await supabase.auth.getSession();
@@ -16,7 +16,7 @@ async function authedFetch(path, options = {}) {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers || {}),
     },
-  });
+  }, net);
 
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
@@ -32,7 +32,8 @@ export const api = {
   analyticsSummary: () => authedFetch("/api/analytics/summary"),
   aiStatus: () => authedFetch("/api/ai/status"),
   aiAnalyses: (pair) => authedFetch(`/api/ai/analyses${pair ? `?pair=${encodeURIComponent(pair)}` : ""}`),
-  aiAnalyze: (pair) => authedFetch("/api/ai/analyze", { method: "POST", body: JSON.stringify({ pair }) }),
+  // an AI analysis legitimately takes 15-60 s (free-tier spacing + model time): long limit, no automatic re-send (a re-send would run it twice), no "server asleep" banner
+  aiAnalyze: (pair) => authedFetch("/api/ai/analyze", { method: "POST", body: JSON.stringify({ pair }) }, { timeoutMs: 150000, retries: 0, banner: false }),
   aiLatest: () => authedFetch("/api/ai/latest"),
   backtest: (pair, step, minGrade, costAtr, entryFrac, profile) => authedFetch("/api/scanner/backtest", { method: "POST", body: JSON.stringify({ pair, step, minGrade, costAtr, entryFrac, profile }) }),
   aiOverview: (pairs) => authedFetch("/api/ai/overview", { method: "POST", body: JSON.stringify({ pairs }) }),

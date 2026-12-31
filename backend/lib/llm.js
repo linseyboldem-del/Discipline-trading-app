@@ -82,7 +82,7 @@ async function run(provider, key, model, { system, user, maxTokens, json }) {
   if (provider === "gemini") {
     const j = await post(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, { "x-goog-api-key": key }, {
       systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts: [{ text: user }] }],
-      generationConfig: { temperature: 0.2, maxOutputTokens: maxTokens + 2000, ...(json ? { responseMimeType: "application/json" } : {}) },
+      generationConfig: { temperature: 0.2, maxOutputTokens: maxTokens + 6000, ...(json ? { responseMimeType: "application/json" } : {}) },
     });
     const text = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
     if (!text) throw new Error(`Gemini returned no text (${j.candidates?.[0]?.finishReason || j.promptFeedback?.blockReason || "unknown reason"})`);
