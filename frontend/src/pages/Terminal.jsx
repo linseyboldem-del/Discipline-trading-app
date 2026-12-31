@@ -205,7 +205,12 @@ export default function Terminal() {
     return signals.filter(ok).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0] || null;
   }, [signals, pair]);
   // when no signal is still waiting, keep the levels of the newest finished one on the chart (dashed), so the entry line is never missing
-  const histSignal = useMemo(() => (signal ? null : [...pairSignals].sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0] || null), [signal, pairSignals]);
+  // the last finished signal stays on the chart as dashed lines, EXCEPT ones that never came to anything (expired, missed, invalidated, cancelled): those are removed
+  const histSignal = useMemo(() => {
+    if (signal) return null;
+    const h = [...pairSignals].sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0] || null;
+    return h && /expired|missed|invalidated|cancel+ed/i.test(String(h.reasoning?.lifecycle?.state || "")) ? null : h;
+  }, [signal, pairSignals]);
   const anyLive = Object.values(quotes).some((q) => q.state === "live");
   const anyTick = Object.values(quotes).some((q) => q.state !== "none");
 
@@ -296,7 +301,7 @@ export default function Terminal() {
             {account && <span className="tm-sess-r">Risk {account.maxRiskPct}% per trade · min R:R {account.minRR} · trades {account.tradesUsed}/{account.maxTrades}</span>}
           </div>
           <div className="tm-chartarea">
-            {view === "single" && <div className="tm-axisnote">Chart time = MT5 server time</div>}
+            {view === "single" && <div className="tm-axisnote">Chart time = your local time</div>}
             {view === "single" ? (
               <ChartPane key={`${pair}`} pair={pair} timeframe={tf} quote={quote} spec={spec} positions={pairPositions} signal={signal} pairSignals={pairSignals} histSignal={histSignal} ai={aiPlans[pair] || null} draft={draft} interactive tools onUseInOrder={useInOrder} onModify={onModify} onDraftMove={onDraftMove} onAtr={setAtr} onError={onError} />
             ) : (
