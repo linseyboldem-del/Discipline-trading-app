@@ -96,7 +96,7 @@ export default function Backtest() {
           <select className="input" value={engine} onChange={(e) => setEngine(e.target.value)}>{ENGINE_LIST.map(([k, l]) => <option key={k} value={k}>{k === "primary" ? "Primary (default)" : l}</option>)}</select></div>
         <button onClick={run} disabled={busy || !pair} className="btn-primary flex items-center gap-2"><Play size={15} /> {busy ? "Replaying history…" : "Run backtest"}</button>
         <button onClick={compare} disabled={busy || !pair} className="btn-secondary" title="Runs the same history three times, once per entry placement">Compare entry placements</button>
-        <button onClick={compareEngines} disabled={busy || !pair} className="btn-secondary" title="Runs this pair through all five engines">Compare engines (this pair)</button>
+        <button onClick={compareEngines} disabled={busy || !pair} className="btn-secondary" title="Runs this pair through every engine">Compare engines (this pair)</button>
       </div>
       {engCmp && (
         <div className="card text-sm">

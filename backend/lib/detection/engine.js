@@ -599,9 +599,125 @@ function buildMsnr(ctx, dir) {
   return res;
 }
 
-const SINGLE_MODELS = { sb: [buildSilverBullets, gradeOfSB], asian: [buildAsian, gradeOfAsian], trendob: [buildTrendOBs, gradeOfTrendOB], crt: [buildCrt, gradeOfFade], msnr: [buildMsnr, gradeOfFade] };
+// ── Models 8-11: four plain rule-based strategies (no ICT patterns), entered at market when the rule triggers ──────────────────
+// EMA pullback (ematp) · Donchian breakout (donchian) · Opening-range breakout (orb) · Bollinger mean reversion (meanrev)
+function emaSeries(v, len) { const out = new Array(v.length).fill(null); if (v.length < len) return out; const k = 2 / (len + 1); let e = v.slice(0, len).reduce((a, b) => a + b, 0) / len; out[len - 1] = e; for (let i = len; i < v.length; i++) { e = v[i] * k + e * (1 - k); out[i] = e; } return out; }
+const idxAtOrAfter = (c, t) => { let q = c.length; while (q > 0 && tms(c[q - 1].time) >= t) q--; return q < c.length ? q : -1; };
+const nyMin = (t) => { const d = new Date(tms(t)); return (d.getUTCHours() * 60 + d.getUTCMinutes() - 420 + 1440) % 1440; }; // minutes since midnight, New York (server = NY + 7h)
+// shared tail: market entry at the current price if the trigger is fresh, stop from the rule, gates, plan fields
+function ruleTail(ctx, dir, p) {
+  const { c, atr, n, o, fun } = ctx, last = n - 1, A = atr[last], px = c[last].close;
+  if (last - p.trig > o.ruleFresh) return null;
+  let sl = p.sl;
+  if (dir === 1 ? sl >= px : sl <= px) return { rejected: "price is already beyond the stop" };
+  for (let q = p.trig + 1; q <= last; q++) if (dir === 1 ? c[q].low <= sl : c[q].high >= sl) return { rejected: "stop level hit since the trigger" };
+  let risk = Math.abs(px - sl);
+  if (risk < A * o.minRisk) { risk = A * o.minRisk; sl = px - dir * risk; }
+  if (risk > A * o.maxRisk) return { rejected: `stop too wide (${(risk / A).toFixed(1)} ATR)` };
+  const fm = ((px - p.trigPx) * dir) / risk; if (fm > o.chaseR) return { rejected: `price already ran ${fm.toFixed(1)}R from the trigger: do not chase` };
+  fun.planned++; fun.alive++; fun[p.model + "Signals"] = (fun[p.model + "Signals"] || 0) + 1;
+  return { model: p.model, dir, pool: p.pool, extraPools: p.extraPools, onlyExtra: !!p.onlyExtra, levelRef: p.levelRef, headPts: p.headPts, headText: p.headText, strength: p.strength || 0, strengthText: p.strengthText, flat: !!p.flat,
+    kill: KILL.includes(getSessionFromServerTime(new Date(tms(c[p.trig].time)))), sweepIdx: p.trig, reclaimIdx: p.trig, extPx: sl, ref: { price: p.refPx, i: p.trig }, mssIdx: p.trig, disp: false,
+    zone: { lo: px - A * 0.1, hi: px + A * 0.1, type: "Market entry" }, unicorn: false, confl: false, brk: null, fvg: false, ob: false, entry: px, sl, risk, state: "active", fillIdx: last, entryMode: "market", limitPrice: null,
+    entryNote: `Rule triggered ${last - p.trig} candle(s) ago. Enter at market (about ${tidy(px)}); stop ${tidy(sl)}.` };
+}
+function gradeOfRule(ctx, s, tg, biasInfo) {
+  const minScore = ctx.o.ruleMin ?? 3, pts = []; let score = 0;
+  const add = (p, t) => { score += p; pts.push(`+${p} ${t}`); };
+  add(s.headPts, s.headText); if (s.strength) add(s.strength, s.strengthText);
+  if (s.flat) add(2, "Daily trend is flat (range conditions)"); else if (biasInfo.d1 === s.dir) add(2, "Daily trend agrees");
+  if (biasInfo.h4 === s.dir) add(1, "H4 trend agrees");
+  if (s.kill) add(1, "trigger inside a kill zone");
+  if (tg.tp2.rr >= 3) add(1, `target ${tg.tp2.rr.toFixed(1)}R away`);
+  const grade = score >= 7 ? "A" : score >= 6 ? "B" : score >= minScore ? "C" : null; // max 8
+  return { score, max: 8, grade, pts, session: getSessionFromServerTime(new Date(tms(ctx.c[s.mssIdx].time))) };
+}
+const rulePool = (dir, price) => ({ side: dir === -1 ? "buy" : "sell", price, kind: "rule", i: -995 });
 
-const POOL_LABEL = { asianH: "Asian range high", asianL: "Asian range low", crtH: "CRT range high", crtL: "CRT range low", crtM: "CRT range midpoint", msnrA: "MSNR A-level", msnrV: "MSNR V-level" };
+// 1. EMA pullback: Daily trend + H4 EMA20/EMA50 in trend order. Price pulls back to the H4 EMA20, then an M15 candle closes beyond the touch candle.
+function buildEmaPb(ctx, dir) {
+  const { c, atr, n, o, fun, h4, bD } = ctx, last = n - 1, A = atr[last], res = [];
+  if (!h4 || h4.length < 60 || bD.dir !== dir) return res;
+  const cl = h4.map((x) => x.close), e20 = emaSeries(cl, 20), e50 = emaSeries(cl, 50), k = h4.length - 1, E = e20[k];
+  if (E == null || e50[k] == null || (dir === 1 ? !(E > e50[k] && cl[k] > e50[k]) : !(E < e50[k] && cl[k] < e50[k]))) return res;
+  fun.epTrend = (fun.epTrend || 0) + 1;
+  for (let q2 = last; q2 >= Math.max(8, last - o.ruleFresh); q2--) {
+    const x = c[q2], body = Math.abs(x.close - x.open);
+    if (body < A * o.asBody || (dir === 1 ? x.close <= x.open : x.close >= x.open)) continue;
+    for (let j = q2 - 1; j >= Math.max(1, q2 - o.epWin); j--) {
+      const touched = dir === 1 ? c[j].low <= E + 0.3 * A && c[j].low >= E - 2 * A : c[j].high >= E - 0.3 * A && c[j].high <= E + 2 * A;
+      if (!touched || (dir === 1 ? x.close <= c[j].high : x.close >= c[j].low)) continue;
+      fun.epTouch = (fun.epTouch || 0) + 1;
+      const ext = dir === 1 ? Math.min(...c.slice(j, q2 + 1).map((v) => v.low)) : Math.max(...c.slice(j, q2 + 1).map((v) => v.high));
+      const r = ruleTail(ctx, dir, { model: "ematp", trig: q2, trigPx: x.close, refPx: E, sl: dir === 1 ? ext - 0.5 * A : ext + 0.5 * A, pool: rulePool(dir, E), headPts: 2, headText: `Pullback to the H4 EMA20 (${tidy(E)}) in a ${dir === 1 ? "up" : "down"}trend, then a candle closing beyond the touch candle`,
+        strength: body >= A * 0.9 ? 1 : 0, strengthText: "strong trigger candle", levelRef: { kind: "ematp", label: "H4 EMA20 / EMA50 trend", price: E } });
+      if (r) res.push(r); break;
+    }
+    if (res.length) break;
+  }
+  return res;
+}
+// 2. Donchian breakout: the last closed H4 candle closes beyond the prior 20-candle high / low, with the Daily trend. Stop 2 H4 ATR.
+function buildDonchian(ctx, dir) {
+  const { c, n, o, fun, h4, bD } = ctx, last = n - 1, res = [];
+  if (!h4 || h4.length < 30 || bD.dir !== dir) return res;
+  const a4 = atrSeries(h4), k = h4.length - 1, L = o.dcLen, A4 = a4[k]; if (!A4) return res;
+  const chan = (end) => (dir === 1 ? Math.max(...h4.slice(end - L, end).map((x) => x.high)) : Math.min(...h4.slice(end - L, end).map((x) => x.low)));
+  const beyond = (i, lvl) => (dir === 1 ? h4[i].close > lvl : h4[i].close < lvl);
+  const lvl = chan(k); if (!beyond(k, lvl) || beyond(k - 1, chan(k - 1))) return res;           // a NEW breakout only
+  fun.dcBreaks = (fun.dcBreaks || 0) + 1;
+  const trig = idxAtOrAfter(c, tms(h4[k].time) + TF_SEC.H4 * 1000); if (trig < 0) return res;
+  const body = Math.abs(h4[k].close - h4[k].open), entryRef = h4[k].close;
+  const r = ruleTail(ctx, dir, { model: "donchian", trig, trigPx: c[trig].close, refPx: lvl, sl: entryRef - dir * o.stopAtr * A4, pool: rulePool(dir, lvl), headPts: 2, headText: `H4 closed beyond the prior ${L}-candle ${dir === 1 ? "high" : "low"} (${tidy(lvl)}) with the Daily trend`,
+    strength: body >= A4 * 0.6 ? 1 : 0, strengthText: "strong breakout candle", levelRef: { kind: "donchian", label: `${L}-candle H4 channel`, price: lvl } });
+  if (r) res.push(r);
+  return res;
+}
+// 3. Opening-range breakout: the first hour after the London open (02:00 NY) and the New York open (09:30 NY). First M15 close beyond the range, with the Daily trend.
+function buildOrb(ctx, dir) {
+  const { c, atr, n, o, fun, bD } = ctx, last = n - 1, A = atr[last], res = [];
+  if (bD.dir !== dir) return res;
+  for (const [name, start] of [["London", 120], ["New York", 570]]) {
+    let s = -1; for (let q = last - 4; q >= Math.max(1, last - 200); q--) if (nyMin(c[q].time) === start) { s = q; break; }   // the most recent session open
+    if (s < 0 || nyMin(c[s + 3].time) !== start + 45) continue;
+    let hi = -Infinity, lo = Infinity; for (let q = s; q <= s + 3; q++) { hi = Math.max(hi, c[q].high); lo = Math.min(lo, c[q].low); }
+    const h = hi - lo; if (h < A * o.orMin || h > A * o.orMax) continue;
+    fun.orRanges = (fun.orRanges || 0) + 1;
+    let q = -1; for (let j = s + 4; j <= Math.min(s + 4 + o.orWin, last); j++) if (c[j].close > hi || c[j].close < lo) { q = j; break; }
+    if (q < 0 || (dir === 1 ? c[q].close < hi : c[q].close > lo)) continue;                   // the first break must be in the trade direction
+    fun.orBreaks = (fun.orBreaks || 0) + 1;
+    const body = Math.abs(c[q].close - c[q].open), lvl = dir === 1 ? hi : lo;
+    const r = ruleTail(ctx, dir, { model: "orb", trig: q, trigPx: c[q].close, refPx: lvl, sl: dir === 1 ? lo - 0.1 * A : hi + 0.1 * A, pool: rulePool(dir, lvl), headPts: 2, headText: `${name} opening range (first hour) broken ${dir === 1 ? "upward" : "downward"} with the Daily trend`,
+      strength: body >= A * 0.9 ? 1 : 0, strengthText: "strong breakout candle", levelRef: { kind: "orb", label: `${name} opening range`, high: hi, low: lo } });
+    if (r) res.push(r);
+  }
+  return res;
+}
+// 4. Bollinger mean reversion: Daily trend flat; the last closed H4 candle closed outside its 20-candle Bollinger band; an M15 reversal candle follows. Target the band's middle.
+function buildMeanRev(ctx, dir) {
+  const { c, atr, n, o, fun, h4, bD } = ctx, last = n - 1, A = atr[last], res = [];
+  if (!h4 || h4.length < 30 || bD.dir !== 0) return res;
+  const a4 = atrSeries(h4), k = h4.length - 1, A4 = a4[k]; if (!A4) return res;
+  const w = h4.slice(k - o.bbLen + 1, k + 1).map((x) => x.close), m = w.reduce((a, b) => a + b, 0) / w.length, sd = Math.sqrt(w.reduce((a, b) => a + (b - m) ** 2, 0) / (w.length - 1));
+  const band = m + (dir === -1 ? 1 : -1) * o.bbK * sd; if (dir === -1 ? h4[k].close <= band : h4[k].close >= band) return res;
+  fun.mrOut = (fun.mrOut || 0) + 1;
+  const e = idxAtOrAfter(c, tms(h4[k].time) + TF_SEC.H4 * 1000); if (e < 0) return res;
+  for (let q = last; q >= Math.max(e + 1, last - o.ruleFresh); q--) {
+    const x = c[q], body = Math.abs(x.close - x.open);
+    if (body < A * o.asBody || (dir === -1 ? !(x.close < x.open && x.close < c[q - 1].low) : !(x.close > x.open && x.close > c[q - 1].high))) continue;
+    const ext = dir === -1 ? Math.max(h4[k].high, ...c.slice(e, last + 1).map((v) => v.high)) : Math.min(h4[k].low, ...c.slice(e, last + 1).map((v) => v.low));
+    const r = ruleTail(ctx, dir, { model: "meanrev", trig: q, trigPx: x.close, refPx: band, sl: dir === -1 ? ext + 0.2 * A4 : ext - 0.2 * A4, flat: true, pool: rulePool(dir, band),
+      extraPools: [{ side: dir === -1 ? "sell" : "buy", price: m, kind: "bbMid", i: -1 }], onlyExtra: true, headPts: 2, headText: `H4 closed ${dir === -1 ? "above" : "below"} its Bollinger band (${o.bbLen}, ${o.bbK}) and an M15 reversal candle followed`,
+      strength: body >= A * 0.9 ? 1 : 0, strengthText: "strong reversal candle", levelRef: { kind: "meanrev", label: "H4 Bollinger band", price: band, middle: m } });
+    if (r) res.push(r); break;
+  }
+  return res;
+}
+
+const SINGLE_MODELS = { sb: [buildSilverBullets, gradeOfSB], asian: [buildAsian, gradeOfAsian], trendob: [buildTrendOBs, gradeOfTrendOB], crt: [buildCrt, gradeOfFade], msnr: [buildMsnr, gradeOfFade], ematp: [buildEmaPb, gradeOfRule], donchian: [buildDonchian, gradeOfRule], orb: [buildOrb, gradeOfRule], meanrev: [buildMeanRev, gradeOfRule] };
+
+const RULE_MODELS = ["ematp", "donchian", "orb", "meanrev"], RULE_NAME = { ematp: "EMA pullback", donchian: "Donchian breakout", orb: "Opening-range breakout", meanrev: "Mean reversion" }, RULE_MODEL_NAME = { ematp: "ema_pullback", donchian: "donchian_breakout", orb: "opening_range", meanrev: "mean_reversion" };
+const POOL_LABEL = { bbMid: "H4 Bollinger middle band", asianH: "Asian range high", asianL: "Asian range low", crtH: "CRT range high", crtL: "CRT range low", crtM: "CRT range midpoint", msnrA: "MSNR A-level", msnrV: "MSNR V-level" };
 // next liquidity beyond the entry in the trade direction → TP2 / TP3
 function targets(ctx, s) {
   const { c, atr, n, o, h4, d1 } = ctx, A = atr[n - 1], dir = s.dir, side = dir === -1 ? "sell" : "buy", out = [];
@@ -655,9 +771,11 @@ function staleReason(c, tfSec, now) {
 
 const fr_of = (o) => Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
 function analyze(pair, tf, opts = {}) {
-  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, pullback: false, pbWin: 40, pbLeg: 1.8, chaseR: 0.5, classic: false, sb: false, sbBody: 0.5, sbValidMin: 45, asian: false, trendob: false, asWin: 24, asMinRange: 1.5, asMaxRange: 20, asBody: 0.4, tbMiss: 3, crt: false, msnr: false, crtWin: 3, crtMin: 0.6, crtMax: 3, crtSweep: 0.05, crtConf: 8, msAmp: 1, msTol: 0.1, msWin: 24, msAgeH4: 120, msAgeD1: 40, ...opts };
-  if ((o.sb || o.asian || o.crt || o.msnr) && opts.minRR == null) o.minRR = 1.5; // the Silver Bullet, Asian-range, CRT and MSNR models aim for the nearest liquidity / level, so they accept a nearer target
-  const only = o.sb ? "sb" : o.asian ? "asian" : o.trendob ? "trendob" : o.crt ? "crt" : o.msnr ? "msnr" : null; // single-model engines run only their own model
+  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, pullback: false, pbWin: 40, pbLeg: 1.8, chaseR: 0.5, classic: false, sb: false, sbBody: 0.5, sbValidMin: 45, asian: false, trendob: false, asWin: 24, asMinRange: 1.5, asMaxRange: 20, asBody: 0.4, tbMiss: 3, crt: false, msnr: false, crtWin: 3, crtMin: 0.6, crtMax: 3, crtSweep: 0.05, crtConf: 8, msAmp: 1, msTol: 0.1, msWin: 24, msAgeH4: 120, msAgeD1: 40, ematp: false, donchian: false, orb: false, meanrev: false, ruleFresh: 3, ruleMin: 3, epWin: 6, dcLen: 20, stopAtr: 2, orMin: 1.2, orMax: 10, orWin: 16, bbLen: 20, bbK: 2, ...opts };
+  const isRule = o.ematp || o.donchian || o.orb || o.meanrev; // rule-based engines: wider stops (H4 scale), nearer targets accepted
+  if (isRule && opts.maxRisk == null) o.maxRisk = 24;
+  if ((o.sb || o.asian || o.crt || o.msnr || isRule) && opts.minRR == null) o.minRR = 1.5; // the Silver Bullet, Asian-range, CRT and MSNR models aim for the nearest liquidity / level, so they accept a nearer target
+  const only = o.sb ? "sb" : o.asian ? "asian" : o.trendob ? "trendob" : o.crt ? "crt" : o.msnr ? "msnr" : o.ematp ? "ematp" : o.donchian ? "donchian" : o.orb ? "orb" : o.meanrev ? "meanrev" : null; // single-model engines run only their own model
   const entryKey = o.sb && tf.M5 && tf.M5.length >= 120 ? "M5" : tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey]; // the Silver Bullet works best on M5
   if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
@@ -666,7 +784,7 @@ function analyze(pair, tf, opts = {}) {
   const atr = atrSeries(c), n = c.length; if (atr[n - 1] == null) return { pair, skipped: true, reason: "Not enough candles for ATR" };
   const bD = d1 ? biasOf(d1, 2) : { dir: 0, structure: "n/a", note: "no D1 data" }, b4 = h4 ? biasOf(h4, 3) : { dir: 0, structure: "n/a", note: "no H4 data" };
   const fun = { pools: 0, sweeps: 0, reclaimed: 0, mss: 0, zones: 0, planned: 0, alive: 0, graded: 0, blockedByDaily: 0, pbBreaks: 0, pbZones: 0, pbAlive: 0 };
-  const pools = buildPools(c, atr[n - 1], d1), ctx = { c, atr, n, o, pools, h4, d1, fun }; fun.pools = pools.length;
+  const pools = buildPools(c, atr[n - 1], d1), ctx = { c, atr, n, o, pools, h4, d1, fun, bD, b4 }; fun.pools = pools.length;
   const rangeSrc = h4 ? h4.slice(-60) : d1.slice(-20), rHi = Math.max(...rangeSrc.map((x) => x.high)), rLo = Math.min(...rangeSrc.map((x) => x.low)), rMid = (rHi + rLo) / 2;
   const rejects = []; let best = null;
   for (const dir of [-1, 1]) {
@@ -677,7 +795,7 @@ function analyze(pair, tf, opts = {}) {
       const [build, grader] = SINGLE_MODELS[only];
       for (const s of build(ctx, dir)) {
         if (s.rejected) { rejects.push(s.rejected); continue; }
-        const tg = targets(s.extraPools ? { ...ctx, pools: s.extraPools.concat(ctx.pools) } : ctx, s); if (tg.rejected) { rejects.push(tg.rejected); continue; }
+        const tg = targets(s.onlyExtra ? { ...ctx, pools: s.extraPools, h4: null, d1: null } : s.extraPools ? { ...ctx, pools: s.extraPools.concat(ctx.pools) } : ctx, s); if (tg.rejected) { rejects.push(tg.rejected); continue; }
         const bias = { d1: bD.dir, h4: b4.dir, discount: dir === 1 ? s.entry < rMid : s.entry > rMid };
         const g = grader(ctx, s, tg, bias); if (!g.grade) { rejects.push(`score ${g.score} below ${o.minScore}`); continue; }
         fun.graded++;
@@ -723,8 +841,8 @@ function analyze(pair, tf, opts = {}) {
   const reasoning = {
     htfBias: { direction: bD.dir === 1 ? "bullish" : bD.dir === -1 ? "bearish" : b4.dir === 1 ? "bullish" : b4.dir === -1 ? "bearish" : "ranging", basis: `Daily: ${bD.note}. H4: ${b4.note}.` },
     session: { name: g.session, inKillZone: KILL.includes(g.session) },
-    structureShift: s.model === "crt" || s.model === "msnr" ? { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the ${s.model === "crt" ? "raid of the H4 candle range" : "touch of the level"}, a candle closed ${s.dir === -1 ? "below" : "above"} the raid candle at ${f(s.ref.price)}: the move against the level is confirmed.` } : s.model === "asian" ? { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the raid, a candle closed ${s.dir === -1 ? "below" : "above"} the raid candle at ${f(s.ref.price)}: the sweep of the Asian range is over.` } : s.model === "pullback" || s.model === "sb" || s.model === "trendob" ? { type: "BOS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `Price closed ${s.dir === -1 ? "below" : "above"} the swing at ${f(s.ref.price)} with the trend${s.disp ? " and strong displacement" : ""}; waiting for the pullback into the zone.` } : { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the sweep, a candle closed ${s.dir === -1 ? "below" : "above"} the last internal swing at ${f(s.ref.price)} ${s.disp ? "with strong displacement" : "(weak displacement)"}.` },
-    liquiditySweep: s.model === "pullback" || s.model === "trendob" || (s.model === "sb" && !s.swept) ? null : { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${POOL_LABEL[s.pool.kind] || s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
+    structureShift: RULE_MODELS.includes(s.model) ? { type: "Rule trigger", direction: dirTxt, brokenLevel: f(s.ref.price), detail: s.headText } : s.model === "crt" || s.model === "msnr" ? { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the ${s.model === "crt" ? "raid of the H4 candle range" : "touch of the level"}, a candle closed ${s.dir === -1 ? "below" : "above"} the raid candle at ${f(s.ref.price)}: the move against the level is confirmed.` } : s.model === "asian" ? { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the raid, a candle closed ${s.dir === -1 ? "below" : "above"} the raid candle at ${f(s.ref.price)}: the sweep of the Asian range is over.` } : s.model === "pullback" || s.model === "sb" || s.model === "trendob" ? { type: "BOS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `Price closed ${s.dir === -1 ? "below" : "above"} the swing at ${f(s.ref.price)} with the trend${s.disp ? " and strong displacement" : ""}; waiting for the pullback into the zone.` } : { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the sweep, a candle closed ${s.dir === -1 ? "below" : "above"} the last internal swing at ${f(s.ref.price)} ${s.disp ? "with strong displacement" : "(weak displacement)"}.` },
+    liquiditySweep: s.model === "pullback" || s.model === "trendob" || RULE_MODELS.includes(s.model) || (s.model === "sb" && !s.swept) ? null : { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${POOL_LABEL[s.pool.kind] || s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
     orderBlock: s.ob ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Order block at the origin of the move.` } : null,
     fvg: s.fvg ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Fair value gap left by the displacement leg.` } : null,
     breaker: s.brk ? { direction: dirTxt, zone: [f(s.brk.lo), f(s.brk.hi)], detail: `Order block that price closed through, so it flipped into a ${dirTxt} breaker; it overlaps the fair value gap.` } : null,
@@ -734,10 +852,10 @@ function analyze(pair, tf, opts = {}) {
     ...(s.levelRef ? { levelRef: s.levelRef } : {}),
     plan, score: g.score, scoreMax: g.max ?? (s.model === "sb" ? 10 : 12), scorePoints: g.pts, counterTrend: !!best.counter,
     lifecycle: { state: s.state, createdAt: new Date().toISOString(), notified: {} },
-    gradeExplanation: `${s.model === "pullback" ? "Trend pullback · " : s.model === "sb" ? "Silver Bullet · " : s.model === "asian" ? "Asian range sweep · " : s.model === "trendob" ? "Trend order block · " : s.model === "crt" ? "CRT · " : s.model === "msnr" ? "MSNR · " : ""}Grade ${g.grade} · score ${g.score}/${g.max ?? (s.model === "sb" ? 10 : 12)}. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
+    gradeExplanation: `${s.model === "pullback" ? "Trend pullback · " : s.model === "sb" ? "Silver Bullet · " : s.model === "asian" ? "Asian range sweep · " : s.model === "trendob" ? "Trend order block · " : s.model === "crt" ? "CRT · " : s.model === "msnr" ? "MSNR · " : RULE_MODELS.includes(s.model) ? `${RULE_NAME[s.model]} · ` : ""}Grade ${g.grade} · score ${g.score}/${g.max ?? (s.model === "sb" ? 10 : 12)}. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
   };
   return {
-    pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.model === "pullback" ? "pullback" : s.model === "sb" ? "silver_bullet" : s.model === "asian" ? "asian_sweep" : s.model === "trendob" ? "trend_ob" : s.model === "crt" ? "crt_range" : s.model === "msnr" ? "msnr_level" : s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
+    pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.model === "pullback" ? "pullback" : s.model === "sb" ? "silver_bullet" : s.model === "asian" ? "asian_sweep" : s.model === "trendob" ? "trend_ob" : s.model === "crt" ? "crt_range" : s.model === "msnr" ? "msnr_level" : RULE_MODELS.includes(s.model) ? RULE_MODEL_NAME[s.model] : s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
     entry: tidy(s.entry), stopLoss: tidy(s.sl), takeProfit: tidy(tg.tp2.price), plannedRR: Number(rr2.toFixed(2)),
     confluences: g.pts.map((x) => x.replace(/^\+\d+ /, "")).concat([`${s.entryMode === "market" ? "Market entry about" : "Limit entry"} ${tidy(s.entry)} in ${s.zone.type} ${tidy(s.zone.lo)}–${tidy(s.zone.hi)}`, `TP1 ${plan.tp1.price} (1R) · TP2 ${plan.tp2.price} (${plan.tp2.rr}R, ${plan.tp2.basis})${plan.tp3 ? ` · TP3 ${plan.tp3.price} (${plan.tp3.rr}R)` : ""}`]),
     reasoning, funnel: fun, candleTime: tms(c[s.mssIdx].time), state: s.state, plan, atr: atr[n - 1], lastCandleTime: lastT,

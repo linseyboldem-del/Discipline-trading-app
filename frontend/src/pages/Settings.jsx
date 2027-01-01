@@ -319,11 +319,11 @@ export default function Settings() {
 
         <div>
           <label className="label">Active signal engine</label>
-          <select className="input max-w-xs" value={["silverbullet", "crt", "msnr", "classic"].includes(edgeData.signal_engine) ? edgeData.signal_engine : "primary"} onChange={(e) => saveEntryFrac(e.target.value, "signal_engine")}>
+          <select className="input max-w-xs" value={["classic", "ematp", "donchian", "orb", "meanrev"].includes(edgeData.signal_engine) ? edgeData.signal_engine : "primary"} onChange={(e) => saveEntryFrac(e.target.value, "signal_engine")}>
             <option value="primary">Primary (default): sweep, shift, true ICT unicorn zone</option>
-            <option value="silverbullet">Silver Bullet: FVG entries in the 03-04, 10-11 and 14-15 New York windows</option>
-            <option value="crt">CRT: an H4 candle takes the previous H4 candle's high/low and closes back inside</option>
-            <option value="msnr">MSNR: first touch of a fresh A/V level, or first retest of a flipped one</option>
+            <option value="ematp">EMA pullback: pullback to the H4 EMA20 with the Daily trend</option>
+            <option value="donchian">Donchian breakout: H4 close beyond the 20-candle high/low with the Daily trend</option>
+            <option value="orb">Opening-range breakout: first hour after the London / New York open</option><option value="meanrev">Mean reversion: fade an H4 Bollinger-band close when the Daily trend is flat</option>
             <option value="classic">Classic: the previous engine, frozen for comparison</option>
           </select>
           <p className="text-xs text-muted mt-1">

@@ -5,10 +5,11 @@ const f = (v, d = 2) => (v == null || !isFinite(v) ? "—" : Number(v).toFixed(d
 const tone = (v) => (v > 0 ? "text-good" : v < 0 ? "text-bad" : "text-body");
 export const ENGINE_LIST = [
   ["primary", "Primary (sweep, shift, true unicorn)"],
-  ["silverbullet", "Silver Bullet (time-boxed FVG)"],
-  ["crt", "CRT (H4 candle range sweep)"],
-  ["msnr", "MSNR (fresh / flipped A-V level)"],
   ["classic", "Classic (previous engine)"],
+  ["ematp", "EMA pullback (H4 EMA20, Daily trend)"],
+  ["donchian", "Donchian breakout (H4 20-candle)"],
+  ["orb", "Opening-range breakout (London / NY)"],
+  ["meanrev", "Mean reversion (H4 Bollinger, flat Daily)"],
 ];
 const KEY = "engine_audit_v3";   // v3: rows carry the first/second-half flag and results carry the random-entry control
 export const EXITS = [["standard", "Partial at 1R + breakeven (today)", 4], ["tp2", "Hold to TP2, no breakeven", 5], ["f15", "Fixed 1.5R, no breakeven", 6]];
