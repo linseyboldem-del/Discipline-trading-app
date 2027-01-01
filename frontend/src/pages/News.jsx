@@ -27,7 +27,7 @@ export default function News() {
     setBusy(true);
     return edgeApi.news(refresh).then((d) => {
       setData(d); setErr(""); lastRef.current = d;
-      if (refresh) setNote(d.throttled ? `Just refreshed a moment ago. Try again in ${d.retryInSec}s.` : d.refreshed ? `Calendar updated at ${new Date().toLocaleTimeString()}.` : `The free calendar feed is rate-limiting us, so you are seeing the last saved copy (${new Date(d.fetchedAt).toLocaleTimeString()}). It retries automatically every few minutes.`);
+      if (refresh) setNote(d.throttled ? `Just refreshed a moment ago. Try again in ${d.retryInSec}s.` : d.refreshed ? `Calendar updated at ${new Date().toLocaleTimeString()}.` : (d.error ? `Could not update the calendar just now, so you are seeing the last saved copy (${new Date(d.fetchedAt).toLocaleTimeString()}). The server retries automatically.` : `The calendar is already up to date (checked ${new Date(d.fetchedAt).toLocaleTimeString()}).`));
     }).catch((e) => { setErr(e.message); if (refresh) setNote(""); }).finally(() => setBusy(false));
   };
   // If the server cannot reach the free feed, fetch it here in the browser (your own connection) and hand it to the server.
