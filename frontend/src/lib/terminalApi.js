@@ -58,5 +58,6 @@ export const brokerApi = {
 // ---- edge extras (news, reports) ----
 export const edgeApi = {
   news: (refresh) => call(`/api/edge/news${refresh ? "?refresh=1" : ""}`),
+  newsPush: (raw) => call("/api/edge/news/push", { method: "POST", body: JSON.stringify({ raw }) }),
   report: (period) => call(`/api/edge/report?period=${period}`),
 };

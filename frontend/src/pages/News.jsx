@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Newspaper, RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
 import { edgeApi } from "../lib/terminalApi";
 
@@ -22,14 +22,23 @@ export default function News() {
 
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const lastRef = useRef(null);
   const load = (refresh) => {
     setBusy(true);
     return edgeApi.news(refresh).then((d) => {
-      setData(d); setErr("");
+      setData(d); setErr(""); lastRef.current = d;
       if (refresh) setNote(d.throttled ? `Just refreshed a moment ago. Try again in ${d.retryInSec}s.` : d.refreshed ? `Calendar updated at ${new Date().toLocaleTimeString()}.` : `The free calendar feed is rate-limiting us, so you are seeing the last saved copy (${new Date(d.fetchedAt).toLocaleTimeString()}). It retries automatically every few minutes.`);
     }).catch((e) => { setErr(e.message); if (refresh) setNote(""); }).finally(() => setBusy(false));
   };
-  useEffect(() => { load(); const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+  // If the server cannot reach the free feed, fetch it here in the browser (your own connection) and hand it to the server.
+  const browserFetch = async () => {
+    const urls = ["https://nfs.faireconomy.media/ff_calendar_thisweek.json", "https://nfs.faireconomy.media/ff_calendar_nextweek.json"];
+    let raw = [];
+    for (const u of urls) { try { const r = await fetch(u); if (r.ok) { const j = await r.json(); if (Array.isArray(j)) raw = raw.concat(j); } } catch { /* blocked by the browser or offline: fine */ } }
+    if (!raw.length) return false;
+    await edgeApi.newsPush(raw); return true;
+  };
+  useEffect(() => { load().then(async () => { const d = lastRef.current; if (!d || (!d.error && Date.now() - d.fetchedAt < 3 * 3600 * 1000)) return; try { if (await browserFetch()) await load(); } catch { /* optional */ } }); const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
 
   const passes = (e) => (impact === "all" ? e.impact !== "holiday" : impact === "medium" ? ["high", "medium"].includes(e.impact) : e.impact === "high") && (cur === "all" || e.currency === cur);
   const mStart = month.getTime(), mEnd = new Date(month.getFullYear(), month.getMonth() + 1, 1).getTime();
@@ -46,7 +55,7 @@ export default function News() {
           <h2 className="text-xl font-semibold flex items-center gap-2"><Newspaper size={20} className="text-gold" /> News</h2>
           <p className="text-sm text-muted">Economic calendar (month and list views). Your Guardrails block orders on affected pairs around the high-impact releases.</p>
         </div>
-        <button className="btn-secondary flex items-center gap-1 text-sm" disabled={busy} onClick={() => load(true)}><RefreshCw size={14} className={busy ? "animate-spin" : ""} /> {busy ? "Refreshing…" : "Refresh"}</button>
+        <button className="btn-secondary flex items-center gap-1 text-sm" disabled={busy} onClick={() => load(true).then(async () => { if (lastRef.current?.error) { try { if (await browserFetch()) await load(); } catch { /* optional */ } } })}><RefreshCw size={14} className={busy ? "animate-spin" : ""} /> {busy ? "Refreshing…" : "Refresh"}</button>
       </div>
 
       {note && <div className="card text-sm">{note}</div>}

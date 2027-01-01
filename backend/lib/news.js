@@ -104,7 +104,7 @@ async function ensure(force = false) {
     for (const group of FEEDS) {            // each group = mirrors of ONE feed (this week, next week)
       for (const url of group) {
         try { const ev = await fetchOne(url); if (ev.length) { got = got.concat(ev); break; } lastErr = new Error("Calendar feed returned no events"); }
-        catch (e) { lastErr = e; if (e.status === 429) limited = true; }
+        catch (e) { const why = e.cause?.code || e.cause?.message || (e.name === "AbortError" ? "timed out after 8s" : ""); if (why && !e.status) e.message = `${e.message} (${why})`; lastErr = e; if (e.status === 429) limited = true; }
       }
     }
     got = got.concat(await fetchFc());

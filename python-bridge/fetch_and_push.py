@@ -18,6 +18,7 @@ Opening an instrument in the Terminal adds it to MT5's Market Watch (that is how
 """
 
 import os
+import re
 import time
 from datetime import datetime, timezone
 
@@ -53,8 +54,8 @@ MAX_STREAM = 60
 SELECT_RETRY_SECONDS = 30
 MAGIC = 770077
 MT5_PATH = os.getenv("MT5_PATH", "").strip().strip('"')               # full path to the terminal64.exe of the broker you want (e.g. XM)
-MT5_SERVER_CONTAINS = os.getenv("MT5_SERVER_CONTAINS", "").strip().lower()  # refuse any account whose server name lacks this text (e.g. "xm")
-MT5_LOGIN = os.getenv("MT5_LOGIN", "").strip()                          # optional: refuse any account number other than this
+MT5_SERVER_CONTAINS = [x.strip() for x in os.getenv("MT5_SERVER_CONTAINS", "").lower().split(",") if x.strip()]  # blank = any broker. Otherwise only servers containing one of these words (e.g. "xm,hfm,exness")
+MT5_LOGIN = [x.strip() for x in os.getenv("MT5_LOGIN", "").split(",") if x.strip()]  # optional: only these account numbers (comma separated); blank = any
 ALLOW_LIVE = os.getenv("ALLOW_LIVE", "") == "1"   # second lock for real-money accounts
 # Local safety limits: they live on YOUR computer, so even a stolen key or a hacked server cannot make the bridge exceed them.
 MAX_LOTS = float(os.getenv("MAX_LOTS", "2.0") or 2.0)                    # refuse any single order bigger than this (raise it in .env when your account grows)
@@ -62,6 +63,65 @@ MAX_OPENS_PER_HOUR = int(os.getenv("MAX_OPENS_PER_HOUR", "30") or 30)    # refus
 _open_times = []
 RETCODE_OK = 10009
 RETCODE_PLACED = 10008  # some brokers answer a resting order with 'placed' instead of 'done'
+
+
+# ---- Broker symbol names ---------------------------------------------------------------------------------------
+# The app keeps ONE set of names (XM style: GOLD, US30Cash, Nasdaq, GER40Cash ...). Every broker spells them differently
+# (XAUUSD, US30, NAS100, EURUSD.m, EURUSDm ...). resolve() finds the broker's own name so any MT5 broker works; the data is
+# still stored and shown under the app's name.
+ALIASES = {
+    "GOLD": ["GOLD", "XAUUSD"], "XAUUSD": ["XAUUSD", "GOLD"],
+    "SILVER": ["SILVER", "XAGUSD"], "XAGUSD": ["XAGUSD", "SILVER"],
+    "US30Cash": ["US30Cash", "US30", "DJ30", "WS30", "DJI30", "USA30", "DOW30"], "US30": ["US30", "US30Cash", "DJ30", "WS30", "DJI30", "USA30"],
+    "Nasdaq": ["Nasdaq", "NAS100", "USTEC", "US100", "NDX100", "USTECH100", "NQ100"], "NAS100": ["NAS100", "Nasdaq", "USTEC", "US100", "NDX100"],
+    "GER40Cash": ["GER40Cash", "GER40", "DE40", "DAX40", "DE30", "GER30", "DAX"], "GER40": ["GER40", "GER40Cash", "DE40", "DAX40", "DE30"],
+    "US500Cash": ["US500Cash", "US500", "SPX500", "SP500", "USSPX500"], "US500": ["US500", "US500Cash", "SPX500", "SP500"],
+    "UK100Cash": ["UK100Cash", "UK100", "FTSE100"], "BTCUSD": ["BTCUSD", "BTCUSDT", "BITCOIN"], "ETHUSD": ["ETHUSD", "ETHUSDT", "ETHEREUM"],
+    "OILCash": ["OILCash", "USOIL", "WTI", "XTIUSD", "CL-OIL"],
+}
+_RES = {}
+_NAMES = {}
+
+
+def reset_symbols():
+    _RES.clear()
+    _NAMES.clear()
+
+
+def _broker_names(m):
+    if not _NAMES:
+        for x in (m.symbols_get() or []):
+            if getattr(x, "trade_mode", 4) != 0:
+                _NAMES[x.name.upper()] = x.name
+    return _NAMES
+
+
+def resolve(m, app_sym):
+    """App symbol name -> this broker's own symbol name (unchanged if nothing matches, so the old behaviour is kept)."""
+    if not app_sym:
+        return app_sym
+    if app_sym in _RES:
+        return _RES[app_sym]
+    names = _broker_names(m)
+    if not names:
+        return app_sym  # catalogue not readable yet: do not cache a guess
+    cands = list(dict.fromkeys([app_sym] + ALIASES.get(app_sym, [])))
+    found = None
+    for c in cands:  # 1) exact name (any letter case)
+        if c.upper() in names:
+            found = names[c.upper()]
+            break
+    if not found:  # 2) name plus a broker suffix such as .m  m  +  #  .raw  _i
+        for c in cands:
+            rx = re.compile("^" + re.escape(c) + r"[._\-#+]?[A-Za-z0-9]{0,3}$", re.I)
+            hits = sorted((n for n in names.values() if rx.match(n)), key=len)
+            if hits:
+                found = hits[0]
+                break
+    _RES[app_sym] = found or app_sym
+    if found and found != app_sym:
+        print(f"  symbol {app_sym} -> {found} on this broker")
+    return _RES[app_sym]
 
 
 def tf_map():
@@ -86,7 +146,7 @@ def rates_to_candles(rates):
 def collect_ticks(m, pairs):
     out = []
     for pair in pairs:
-        t = m.symbol_info_tick(pair)
+        t = m.symbol_info_tick(resolve(m, pair))
         if t is None or not t.bid or not t.ask:
             continue
         out.append({"pair": pair, "bid": float(t.bid), "ask": float(t.ask), "time": int(t.time)})
@@ -96,7 +156,7 @@ def collect_ticks(m, pairs):
 def collect_specs(m, pairs):
     out = []
     for pair in pairs:
-        info = m.symbol_info(pair)
+        info = m.symbol_info(resolve(m, pair))
         if info is None:
             continue
         tick_value = getattr(info, "trade_tick_value", 0) or 0
@@ -130,7 +190,7 @@ def collect_candles(m, wanted, count_for):
     for pair, label in wanted:
         if label not in tfs:
             continue
-        rates = m.copy_rates_from_pos(pair, tfs[label], 0, count_for(pair, label))
+        rates = m.copy_rates_from_pos(resolve(m, pair), tfs[label], 0, count_for(pair, label))
         if rates is None or len(rates) == 0:
             continue
         batch.append({"pair": pair, "timeframe": label, "candles": rates_to_candles(rates)})
@@ -266,7 +326,7 @@ def execute(m, cmd, acct, now=None):
             return refuse(cmd, f"More than {MAX_OPENS_PER_HOUR} orders in an hour. Bridge paused new orders (MAX_OPENS_PER_HOUR in .env).")
         _open_times.append(now.timestamp())
     try:
-        sym = cmd.get("symbol")
+        sym = resolve(m, cmd.get("symbol"))
         if t == "open":
             m.symbol_select(sym, True)
             info, tick = m.symbol_info(sym), m.symbol_info_tick(sym)
@@ -468,15 +528,16 @@ def main():
                 ai = mt5.account_info()
                 srv = (getattr(ai, "server", "") or "") if ai else ""
                 lg = str(getattr(ai, "login", "")) if ai else ""
-                wrong = (MT5_SERVER_CONTAINS and MT5_SERVER_CONTAINS not in srv.lower()) or (MT5_LOGIN and MT5_LOGIN != lg)
+                wrong = (MT5_SERVER_CONTAINS and not any(w in srv.lower() for w in MT5_SERVER_CONTAINS)) or (MT5_LOGIN and lg not in MT5_LOGIN)
                 if wrong:
                     print(f"WRONG ACCOUNT: MT5 is logged into {lg} on '{srv}', but you asked for "
-                          f"{'server containing ' + repr(MT5_SERVER_CONTAINS) if MT5_SERVER_CONTAINS else ''}{' login ' + MT5_LOGIN if MT5_LOGIN else ''}.")
-                    print("  Nothing will be streamed. Set MT5_PATH in python-bridge/.env to your XM terminal64.exe, or log into XM in that terminal. Retrying in 15s")
+                          f"{'a server containing ' + ' or '.join(map(repr, MT5_SERVER_CONTAINS)) if MT5_SERVER_CONTAINS else ''}{' login ' + ' or '.join(MT5_LOGIN) if MT5_LOGIN else ''}.")
+                    print("  Nothing will be streamed. Log into an allowed broker in that terminal, point MT5_PATH at its terminal64.exe, or add the broker to MT5_SERVER_CONTAINS in python-bridge/.env (leave it blank to allow any broker). Retrying in 15s")
                     mt5.shutdown()
                     time.sleep(15)
                     continue
                 selected.clear()
+                reset_symbols()
                 connected = True
                 print(f"Connected to MT5: account {lg} on {srv}.")
 
@@ -484,15 +545,16 @@ def main():
             symbols = list(dict.fromkeys(core + [s for s in want.get("symbols", [])]))[:MAX_STREAM]
             fresh = [s for s in symbols if s not in selected and loop_start - failed.get(s, 0) >= SELECT_RETRY_SECONDS]
             for s in fresh:
-                info = mt5.symbol_info(s)
-                if mt5.symbol_select(s, True) or (info is not None and info.visible):
+                rs = resolve(mt5, s)
+                info = mt5.symbol_info(rs)
+                if mt5.symbol_select(rs, True) or (info is not None and info.visible):
                     selected.add(s)
                     failed.pop(s, None)
                 else:
                     first = s not in failed
                     failed[s] = loop_start
                     if first:
-                        near = [x.name for x in (mt5.symbols_get(group=f"*{s[:4]}*") or [])][:5]
+                        near = [x.name for x in (mt5.symbols_get(group=f"*{s[:4]}*") or [])][:5]  # broker has no symbol like this one
                         print(f"  ! cannot select {s}: {mt5.last_error()}. Similar names on your broker: {near or 'none'}")
 
             acct = account_payload(mt5)

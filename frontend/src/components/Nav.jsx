@@ -5,6 +5,7 @@ import { supabase } from "../lib/supabaseClient";
 import { useTheme } from "../lib/ThemeContext";
 import Logo from "./Logo";
 import ProtectionMeter from "./ProtectionMeter";
+import InstallApp from "./InstallApp";
 
 // each link gets its own colour so the sidebar reads at a glance
 const C = {
@@ -71,6 +72,7 @@ function NavBody() {
       </div>
 
       <ProtectionMeter />
+      <InstallApp />
       <button onClick={() => supabase.auth.signOut()} className="nav-link mt-3 border border-line">
         <span className="nav-icon bg-slate-400/10 text-muted"><LogOut size={15} /></span>Sign out
       </button>

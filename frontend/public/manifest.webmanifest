@@ -22,5 +22,44 @@
    "type": "image/png",
    "purpose": "maskable"
   }
+ ],
+ "id": "/",
+ "scope": "/",
+ "description": "Personal trading discipline system",
+ "categories": [
+  "finance",
+  "productivity"
+ ],
+ "shortcuts": [
+  {
+   "name": "Terminal",
+   "url": "/terminal",
+   "icons": [
+    {
+     "src": "/icon-192.png",
+     "sizes": "192x192"
+    }
+   ]
+  },
+  {
+   "name": "Bar Replay",
+   "url": "/replay",
+   "icons": [
+    {
+     "src": "/icon-192.png",
+     "sizes": "192x192"
+    }
+   ]
+  },
+  {
+   "name": "Journal",
+   "url": "/journal",
+   "icons": [
+    {
+     "src": "/icon-192.png",
+     "sizes": "192x192"
+    }
+   ]
+  }
  ]
 }

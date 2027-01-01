@@ -97,6 +97,13 @@ module.exports = function edgeRouter(db) {
     res.json({ events: st.events, error: st.error, fetchedAt: st.at, refreshed: force && st.at !== before && !st.error, throttled: retryIn > 0, retryInSec: retryIn });
   }));
 
+  // Calendar data fetched by the user's own browser (their home connection is not blocked like Render's shared IP).
+  r.post("/news/push", wrap(async (req, res) => {
+    const raw = req.body?.raw;
+    if (!Array.isArray(raw) || raw.length > 3000) return res.status(400).json({ error: "raw must be a list of events" });
+    res.json({ ingested: await News.ingest(raw) });
+  }));
+
   r.get("/report", wrap(async (req, res) => {
     const period = ["week", "month", "quarter"].includes(req.query.period) ? req.query.period : "week";
     const since = periodStart(period);
