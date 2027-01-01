@@ -600,6 +600,7 @@ function analyze(pair, tf, opts = {}) {
     fvg: s.fvg ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Fair value gap left by the displacement leg.` } : null,
     breaker: s.brk ? { direction: dirTxt, zone: [f(s.brk.lo), f(s.brk.hi)], detail: `Order block that price closed through, so it flipped into a ${dirTxt} breaker; it overlaps the fair value gap.` } : null,
     riskReward: { planned: Number(rr2.toFixed(2)), minimumRequired: o.minRR, meetsMinimum: rr2 >= o.minRR },
+    ...(s.sbWindow ? { sbWindow: s.sbWindow } : {}),
     ...(s.range ? { asianRange: { high: f(s.range.hi), low: f(s.range.lo) } } : {}),
     plan, score: g.score, scoreMax: g.max ?? (s.model === "sb" ? 10 : 12), scorePoints: g.pts, counterTrend: !!best.counter,
     lifecycle: { state: s.state, createdAt: new Date().toISOString(), notified: {} },

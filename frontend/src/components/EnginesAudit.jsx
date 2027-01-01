@@ -10,15 +10,24 @@ export const ENGINE_LIST = [
   ["trendob", "Trend order block retest"],
   ["classic", "Classic (previous engine)"],
 ];
-const KEY = "engine_audit_v1";
+const KEY = "engine_audit_v2";
+export const EXITS = [["standard", "Partial at 1R + breakeven (today)", 4], ["tp2", "Hold to TP2, no breakeven", 5], ["f15", "Fixed 1.5R, no breakeven", 6]];
+const KILL = ["london", "ny_am", "ny_pm"];
+const SESSION = { london: "London kill zone", ny_am: "NY AM kill zone", ny_pm: "NY PM kill zone", asian: "Asian session", other: "Off-hours" };
+// mean, 95% range, win rate, profit factor of a list of R values
+function stats(rs) {
+  const n = rs.length, mean = n ? rs.reduce((a, b) => a + b, 0) / n : null, sd = n > 2 ? Math.sqrt(rs.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : null, h = sd != null ? (1.96 * sd) / Math.sqrt(n) : null;
+  const w = rs.filter((x) => x > 0.05), l = rs.filter((x) => x < -0.05), gw = w.reduce((a, b) => a + b, 0), gl = Math.abs(l.reduce((a, b) => a + b, 0));
+  return { n, mean, lo: h != null ? mean - h : null, hi: h != null ? mean + h : null, total: rs.reduce((a, b) => a + b, 0), win: w.length + l.length ? (w.length / (w.length + l.length)) * 100 : null, pf: gl > 0 ? gw / gl : null };
+}
 
 // keep only what the pooled table needs, so a full run fits comfortably in localStorage
-const compact = (r) => ({ overall: { signals: r.overall.signals, filled: r.overall.filled, missed: r.overall.missed, avgR: r.overall.avgR, totalR: r.overall.totalR }, rs: r.rs || [], from: r.from, to: r.to, coverage: r.coverage ?? 1, truncated: !!r.truncated });
+const compact = (r) => ({ overall: { signals: r.overall.signals, filled: r.overall.filled, missed: r.overall.missed, avgR: r.overall.avgR, totalR: r.overall.totalR }, rows: r.rows || [], from: r.from, to: r.to, coverage: r.coverage ?? 1, truncated: !!r.truncated });
 
 // pool every pair's closed trades so the confidence range reflects ALL trades of an engine, not one pair
 function pool(perPair) {
   const ok = Object.values(perPair || {}).filter((x) => x?.overall);
-  const rs = ok.flatMap((x) => x.rs || []), n = rs.length;
+  const rs = ok.flatMap((x) => (x.rows || []).map((t) => t[4])), n = rs.length;
   const mean = n ? rs.reduce((a, b) => a + b, 0) / n : null;
   const sd = n > 2 ? Math.sqrt(rs.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : null;
   const se = sd != null ? sd / Math.sqrt(n) : null, h = se != null ? 1.96 * se : null;
@@ -28,10 +37,51 @@ function pool(perPair) {
   return {
     pairs: ok.length, signals: ok.reduce((a, x) => a + (x.overall.signals || 0), 0), filled: ok.reduce((a, x) => a + (x.overall.filled || 0), 0), n, mean, se, lo: h != null ? mean - h : null, hi: h != null ? mean + h : null,
     total: rs.reduce((a, b) => a + b, 0), winRate: wins.length + losses.length ? (wins.length / (wins.length + losses.length)) * 100 : null, pf: gl > 0 ? gw / gl : null,
-    inProfit: ok.filter((x) => x.overall.totalR > 0).length, weeks, cut: ok.filter((x) => x.truncated).length,
+    inProfit: ok.filter((x) => (x.rows || []).reduce((a, t) => a + t[4], 0) > 0).length, weeks, cut: ok.filter((x) => x.truncated).length,
   };
 }
 const verdict = (p) => (p.n < 30 ? "too few trades" : p.lo > 0 ? "edge likely" : p.hi < 0 ? "losing" : "unproven");
+
+const Rng = ({ x }) => <td className={x.lo > 0 ? "text-good" : x.hi < 0 ? "text-bad" : ""}>{x.lo != null ? `${f(x.lo)} to ${f(x.hi)}` : "—"}</td>;
+function ExitsAndBreakdowns({ res, rows }) {
+  const [eng, setEng] = useState(""), [exitK, setExitK] = useState("standard");
+  const cur = eng && res[eng] ? eng : rows[0]?.k;
+  const all = (k) => Object.values(res[k] || {}).filter((x) => x?.rows).flatMap((x) => x.rows);
+  const mine = all(cur), col = EXITS.find((e) => e[0] === exitK)[2];
+  const by = (keyFn, order) => { const m = {}; for (const t of mine) { const k = keyFn(t); if (k != null) (m[k] ||= []).push(t[col]); } const keys = order ? order.filter((k) => m[k]) : Object.keys(m).sort(); return keys.map((k) => [k, stats(m[k])]); };
+  const Tbl = ({ title, data, label = (k) => k }) => (
+    <div className="card !p-3 text-sm"><p className="text-xs text-muted uppercase mb-1">{title}</p>
+      {data.length === 0 ? <p className="text-muted">No trades.</p> : <table className="w-full text-left"><thead className="text-xs text-muted"><tr><th>Group</th><th>Trades</th><th>Win</th><th>Avg R</th><th>Likely range</th><th>Total R</th></tr></thead>
+        <tbody>{data.map(([k, x]) => <tr key={k} className="border-t border-line/50"><td className="py-0.5">{label(k)}</td><td>{x.n}</td><td>{x.win == null ? "—" : `${f(x.win, 0)}%`}</td><td className={tone(x.mean)}>{f(x.mean, 2)}</td><Rng x={x} /><td className={tone(x.total)}>{f(x.total)}</td></tr>)}</tbody></table>}
+    </div>);
+  return (
+    <div className="mt-4 space-y-4">
+      <div>
+        <p className="font-medium">Exit rules on the same trades</p>
+        <p className="text-xs text-muted mb-1">Every trade is scored three ways. Entries, fills and stops are identical, only the exit changes. "Today" closes a third at 1R and moves the stop to breakeven. The other two keep the original stop and take the whole position off at one target.</p>
+        <div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="text-xs text-muted"><tr><th className="py-1">Engine</th><th>Exit rule</th><th>Trades</th><th>Win rate</th><th>Avg R / trade</th><th>Likely avg R (95%)</th><th>Total R</th><th>Profit factor</th></tr></thead>
+          <tbody>{rows.flatMap(({ k, label }) => { const sts = EXITS.map(([ek, el, c]) => [ek, el, stats(all(k).map((t) => t[c]))]); const best = Math.max(...sts.map((x) => x[2].mean ?? -9)); return sts.map(([ek, el, x], i) => (
+            <tr key={k + ek} className={`${i === 0 ? "border-t border-line" : ""}`}><td className="py-0.5 font-medium">{i === 0 ? label : ""}</td><td>{el}{x.mean === best && x.n ? <span className="ml-1 text-[11px] text-gold">best</span> : null}</td><td>{x.n}</td><td>{x.win == null ? "—" : `${f(x.win, 1)}%`}</td><td className={tone(x.mean)}>{f(x.mean, 3)}</td><Rng x={x} /><td className={tone(x.total)}>{f(x.total)}</td><td>{f(x.pf)}</td></tr>)); })}</tbody></table></div>
+      </div>
+      <div>
+        <p className="font-medium">Where the edge lives</p>
+        <div className="flex gap-3 flex-wrap items-center text-sm mb-2">
+          <label className="flex items-center gap-1">Engine <select className="input" value={cur} onChange={(e) => setEng(e.target.value)}>{rows.map((r) => <option key={r.k} value={r.k}>{r.label}</option>)}</select></label>
+          <label className="flex items-center gap-1">Exit rule <select className="input" value={exitK} onChange={(e) => setExitK(e.target.value)}>{EXITS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+          <span className="text-xs text-muted">{mine.length} trades pooled across pairs</span>
+        </div>
+        <div className="grid md:grid-cols-2 gap-3">
+          <Tbl title="By grade" data={by((t) => t[0], ["A", "B", "C"])} label={(k) => `Grade ${k}`} />
+          <Tbl title="Kill zone" data={by((t) => (KILL.includes(t[1]) ? "in" : "out"), ["in", "out"])} label={(k) => (k === "in" ? "Inside a kill zone" : "Outside kill zones")} />
+          <Tbl title="By session of the setup" data={by((t) => t[1], ["london", "ny_am", "ny_pm", "asian", "other"])} label={(k) => SESSION[k] || k} />
+          <Tbl title="Long vs short" data={by((t) => (t[3] === 1 ? "long" : "short"), ["long", "short"])} label={(k) => (k === "long" ? "Long" : "Short")} />
+          {mine.some((t) => t[2]) && <Tbl title="Silver Bullet window" data={by((t) => t[2])} />}
+        </div>
+        <p className="text-xs text-muted mt-2">Slicing thins the sample fast. Ignore any group under about 30 trades, and treat a group as real only if its likely range stays above zero. Picking the best-looking slice after the fact can fool you, so test a slice you like on fresh history before filtering signals by it.</p>
+      </div>
+    </div>
+  );
+}
 
 export default function EnginesAudit({ pairs, step, minGrade, costAtr, entryFrac, profile }) {
   const sig = JSON.stringify({ step, minGrade, costAtr, entryFrac, profile });
@@ -113,6 +163,7 @@ export default function EnginesAudit({ pairs, step, minGrade, costAtr, entryFrac
             </p>
           ) : <p className="text-sm mt-3 text-muted">Engines need at least 30 filled trades each before they can be ranked against each other.</p>}
           <p className="text-xs text-muted mt-2">How to decide: keep the engine with the best <b>Avg R</b> whose likely range stays above zero, and prefer one that is profitable on most pairs ("Pairs in profit") over one carried by a single pair. Engines are tested on the same history, so their results are not fully independent and the gap test is only approximate. Past results do not guarantee future results.</p>
+          <ExitsAndBreakdowns res={res} rows={rows} />
           <details className="mt-3 text-sm"><summary className="cursor-pointer text-muted">Per pair (avg R and filled trades)</summary>
             <table className="w-full text-left mt-2"><thead className="text-xs text-muted"><tr><th className="py-1">Pair</th>{rows.map((r) => <th key={r.k}>{ENGINE_LIST.find((e) => e[0] === r.k)[1].split(" (")[0]}</th>)}</tr></thead>
               <tbody>{pairList.map((pr) => <tr key={pr} className="border-t border-line/50"><td className="py-0.5">{pr}</td>{rows.map((r) => { const x = res[r.k]?.[pr]; return <td key={r.k} className={x?.overall ? tone(x.overall.avgR) : "text-muted"}>{x?.err ? "error" : x?.overall ? `${f(x.overall.avgR)} (${x.overall.filled})` : "—"}</td>; })}</tr>)}</tbody></table>

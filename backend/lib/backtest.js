@@ -2,7 +2,7 @@
 // then scores every plan with the same outcome rules the live tracker uses. No look-ahead: a plan is only scored on
 // candles AFTER the candle on which it was first detected.
 const { supabaseAdmin } = require("../db/supabaseAdmin");
-const { TF_SEC } = require("./detection/engine");
+const { TF_SEC, KILL } = require("./detection/engine");
 const { analyzeWith } = require("./detection");
 const { profileOpts } = require("./detection/profiles");
 const { evaluatePlan } = require("./detection/outcome");
@@ -64,17 +64,26 @@ async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C",
   const trades = [];
   for (const { res, idx } of seen.values()) {
     const detectedAt = tms(m15[idx].time);
-    const ev = evaluatePlan({ direction: res.direction, plan: res.plan, mssTime: detectedAt, candles: m15.slice(idx + 1), prefilled: res.state === "active" });
+    const run = (exit) => evaluatePlan({ direction: res.direction, plan: res.plan, mssTime: detectedAt, candles: m15.slice(idx + 1), prefilled: res.state === "active", exit });
+    const ev = run("standard");
     const filled = !["pending", "expired", "invalidated", "missed"].includes(ev.state);
     const closed = !["pending", "filled"].includes(ev.state);
-    trades.push({ time: detectedAt, direction: res.direction === "bullish" ? "long" : "short", grade: res.grade, session: res.session, state: ev.state, filled, closed, resultR: closed && filled ? ev.resultR : filled ? 0 : 0, closedAt: ev.closedAt || detectedAt, entry: res.entry, stop: res.stopLoss, tp2: res.takeProfit, rr: res.plannedRR, score: res.reasoning?.score, atr: res.atr, idx, plan: res.plan });
+    const isOpen = (e) => ["pending", "filled"].includes(e.state);
+    const v = filled && closed ? { tp2: run("tp2"), f15: run("f15") } : null; // the same trade under the two other exit rules
+    trades.push({ sbWin: res.reasoning?.sbWindow || null, vGross: v ? { tp2: v.tp2.resultR, f15: v.f15.resultR } : null, vClosed: v ? !isOpen(v.tp2) && !isOpen(v.f15) : false, time: detectedAt, direction: res.direction === "bullish" ? "long" : "short", grade: res.grade, session: res.session, state: ev.state, filled, closed, resultR: closed && filled ? ev.resultR : filled ? 0 : 0, closedAt: ev.closedAt || detectedAt, entry: res.entry, stop: res.stopLoss, tp2: res.takeProfit, rr: res.plannedRR, score: res.reasoning?.score, atr: res.atr, idx, plan: res.plan });
   }
   // Costs: spread + slippage, as a fraction of ATR, charged once per filled trade and converted to R
-  for (const t of trades) { const risk = Math.abs(t.entry - t.stop); t.grossR = t.resultR; t.costR = t.filled && risk > 0 && t.atr ? Number(((costAtr * t.atr) / risk).toFixed(3)) : 0; if (t.filled && t.closed) t.resultR = Number((t.grossR - t.costR).toFixed(3)); }
+  for (const t of trades) { const risk = Math.abs(t.entry - t.stop); t.grossR = t.resultR; t.costR = t.filled && risk > 0 && t.atr ? Number(((costAtr * t.atr) / risk).toFixed(3)) : 0; if (t.filled && t.closed) t.resultR = Number((t.grossR - t.costR).toFixed(3)); if (t.vGross) t.vR = { tp2: Number((t.vGross.tp2 - t.costR).toFixed(3)), f15: Number((t.vGross.f15 - t.costR).toFixed(3)) }; }
   const closedTrades = trades.filter((t) => !t.filled || t.closed); // still-running trades are left out of the stats
   const net = closedTrades.filter((t) => t.closed || !t.filled);
   const stats = summarize(net);
   const gross = summarize(net.map((t) => ({ ...t, resultR: t.grossR })));
+  // Exit rules on the SAME trades (only trades that are finished under all three rules, so the comparison is like for like)
+  const same = net.filter((t) => t.filled && t.closed && t.vClosed && t.vR);
+  const exitOf = (pick) => { const x = summarize(same.map((t) => ({ filled: true, resultR: pick(t), closedAt: t.closedAt }))); delete x.curve; return x; };
+  const exits = { standard: exitOf((t) => t.resultR), tp2: exitOf((t) => t.vR.tp2), f15: exitOf((t) => t.vR.f15) };
+  // one compact row per finished trade, so the page can pool pairs and slice by grade / session / Silver Bullet window: [grade, session, sbWindow, side, R standard, R hold-to-TP2, R fixed 1.5R]
+  const rows = same.map((t) => [t.grade, t.session, t.sbWin, t.direction === "long" ? 1 : -1, t.resultR, t.vR.tp2, t.vR.f15]);
   const baseline = randomBaseline(m15, net.filter((t) => t.filled && t.closed), stats.avgR);
   const n = stats.filled, ci = stats.avgRCI;
   const verdict = n < 30 ? { level: "too_few", text: `Only ${n} closed trades. Far too few to say anything. Add history or more pairs.` }
@@ -84,9 +93,9 @@ async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C",
   return {
     pair, candles: m15.length, from: m15[0].time, to: m15[m15.length - 1].time, step, ms: Date.now() - t0, coverage, truncated, costAtr, entryFrac, profile, engine,
     overall: stats, gross: { totalR: gross.totalR, avgR: gross.avgR, winRate: gross.winRate, profitFactor: gross.profitFactor }, baseline, verdict,
-    byGrade: group(closedTrades, (t) => t.grade), bySession: group(closedTrades, (t) => t.session), byDirection: group(closedTrades, (t) => t.direction),
+    byGrade: group(closedTrades, (t) => t.grade), bySession: group(closedTrades, (t) => t.session), byDirection: group(closedTrades, (t) => t.direction), byKillZone: group(closedTrades.filter((t) => t.filled), (t) => (KILL.includes(t.session) ? "in kill zone" : "outside kill zones")), bySbWindow: group(closedTrades.filter((t) => t.filled && t.sbWin), (t) => t.sbWin), exits, rows,
     rs: net.filter((t) => t.filled && t.closed).map((t) => t.resultR), // every closed trade's R, so pairs can be pooled
-    trades: trades.slice().sort((a, b) => b.time - a.time).slice(0, 80).map(({ plan, idx, atr, ...t }) => t),
+    trades: trades.slice().sort((a, b) => b.time - a.time).slice(0, 80).map(({ plan, idx, atr, vGross, vClosed, vR, ...t }) => t),
     caveat: `Past results do not guarantee future results. Results are after an assumed trading cost of ${costAtr} x ATR per trade (spread plus slippage). Entries assume a limit order fills when price trades slightly through it (3% of ATR). "Missed" = price ran to TP1 without ever coming back to the entry.`,
   };
 }

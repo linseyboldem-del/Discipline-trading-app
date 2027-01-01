@@ -181,9 +181,17 @@ export default function Backtest() {
           </div>
           {o.filled < 30 && <p className="text-sm text-warn">Only {o.filled} trades: too few to trust. Treat these numbers as a hint, not proof. More history or more pairs would help.</p>}
           <div className="card"><p className="text-xs text-muted uppercase mb-1">Equity curve (cumulative R)</p><Curve pts={o.curve} /></div>
+          {r.exits && (
+            <div className="card text-sm">
+              <p className="text-xs text-muted uppercase mb-2">Exit rules on the same trades</p>
+              <table className="w-full text-left"><thead className="text-xs text-muted"><tr><th className="py-1">Exit rule</th><th>Trades</th><th>Win rate</th><th>Avg R / trade</th><th>Likely avg R (95%)</th><th>Total R</th><th>Profit factor</th></tr></thead>
+                <tbody>{[["standard", "Partial at 1R + breakeven (today)"], ["tp2", "Hold to TP2, no breakeven"], ["f15", "Fixed 1.5R, no breakeven"]].map(([k, l]) => { const x = r.exits[k]; return (
+                  <tr key={k} className="border-t border-line"><td className="py-1">{l}</td><td>{x.filled}</td><td>{x.winRate ?? "—"}%</td><td className={tone(x.avgR)}>{f(x.avgR, 3)}</td><td>{x.avgRCI ? `${x.avgRCI[0]} to ${x.avgRCI[1]}` : "—"}</td><td className={tone(x.totalR)}>{f(x.totalR)}</td><td>{f(x.profitFactor)}</td></tr>); })}</tbody></table>
+              <p className="text-xs text-muted mt-2">Same fills and stops, only the exit differs. One pair is a small sample: use "Compare all engines on all my pairs" below for the pooled version.</p>
+            </div>)}
 
           <div className="grid md:grid-cols-3 gap-4">
-            {[["By grade", r.byGrade], ["By session", r.bySession], ["Long vs short", r.byDirection]].map(([title, m]) => (
+            {[["By grade", r.byGrade], ["By session", r.bySession], ["Long vs short", r.byDirection], ["Kill zone", r.byKillZone || {}], ...(Object.keys(r.bySbWindow || {}).length ? [["Silver Bullet window", r.bySbWindow]] : [])].map(([title, m]) => (
               <div key={title} className="card text-sm">
                 <p className="text-xs text-muted uppercase mb-2">{title}</p>
                 {Object.entries(m).length === 0 && <p className="text-muted">—</p>}
