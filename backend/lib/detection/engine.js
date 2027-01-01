@@ -471,13 +471,142 @@ function gradeOfTrendOB(ctx, s, tg, biasInfo) {
   const grade = score >= 8 ? "A" : score >= 6 ? "B" : score >= minScore ? "C" : null; // max 10
   return { score, max: 10, grade, pts, session: getSessionFromServerTime(new Date(tms(ctx.c[s.mssIdx].time))) };
 }
-const SINGLE_MODELS = { sb: [buildSilverBullets, gradeOfSB], asian: [buildAsian, gradeOfAsian], trendob: [buildTrendOBs, gradeOfTrendOB] };
+// ── Models 6 and 7: CRT and MSNR (two ways of fading a reference level) ─────────────────────────────────────────
+// Both take a reference level on a higher timeframe, wait for price to raid / touch it on the entry timeframe, and need a confirming candle
+// that closes beyond the raid candle. The zone the turn leaves behind (FVG / order block) is entered with a limit order, stop beyond the raid
+// extreme, targets = the other side of the range (CRT) or the next unused level (MSNR).
+function fadeTail(ctx, dir, p) {
+  const { c, atr, n, o, fun } = ctx, last = n - 1, A = atr[last], { j0, model } = p;
+  const level = dir === -1 ? c[j0].low : c[j0].high; let q2 = -1;
+  for (let q = Math.max(p.r0 ?? j0, j0 + 1); q <= Math.min(j0 + p.confWin, last); q++) {
+    if (p.breakPx != null && (dir === -1 ? c[q].high > p.breakPx : c[q].low < p.breakPx)) break;   // the extreme was taken out again: the idea is dead
+    if (dir === -1 ? c[q].close < level : c[q].close > level) { q2 = q; break; }
+  }
+  if (q2 < 0) return null;
+  if (p.inside && !(c[q2].close > p.inside[0] && c[q2].close < p.inside[1])) return null;   // CRT: the confirming close must be back inside the range
+  const body = Math.abs(c[q2].close - c[q2].open);
+  if (body < A * o.asBody || (dir === -1 ? c[q2].close > c[q2].open : c[q2].close < c[q2].open)) return null; // a real candle in the trade direction
+  fun[model + "Confirmed"] = (fun[model + "Confirmed"] || 0) + 1;
+  let extPx = dir === -1 ? -Infinity : Infinity, extIdx = j0, strong = false;
+  for (let q = j0; q <= q2; q++) {
+    const v = dir === -1 ? c[q].high : c[q].low; if (dir === -1 ? v > extPx : v < extPx) { extPx = v; extIdx = q; }
+    if (Math.abs(c[q].close - c[q].open) >= A * 0.9 && (dir === -1 ? c[q].close < c[q].open : c[q].close > c[q].open)) strong = true;
+  }
+  if (c[q2].high - c[q2].low >= A * 1.3) strong = true;
+  const fvgs = openFvgs(c, findFvgs(c, j0, q2 + 1, dir, A), dir), ob = findOb(c, j0, dir);
+  if (!fvgs.length && !ob) return null; if (!fvgs.length && !strong) return null;
+  const pz = pickZone(ctx, dir, fvgs, ob, "fvg"); fun[model + "Zones"] = (fun[model + "Zones"] || 0) + 1;
+  const lv = planLevels(ctx, dir, pz.zone, extPx); if (lv.rejected) return { rejected: lv.rejected };
+  if (last - q2 > o.validBars) return { rejected: "plan is too old" };
+  fun.planned++;
+  const lc = planLifecycle(ctx, dir, pz.zone, lv.entry, lv.sl, lv.risk, q2); if (lc.rejected) return { rejected: lc.rejected };
+  fun.alive++;
+  return { model, dir, pool: p.pool, extraPools: p.extraPools, levelRef: p.levelRef, headPts: p.headPts, headText: p.headText, kill: KILL.includes(getSessionFromServerTime(new Date(tms(c[q2].time)))),
+    sweepIdx: extIdx, reclaimIdx: p.r0 ?? j0, extPx, ref: { price: level, i: j0 }, mssIdx: q2, disp: strong, zone: pz.zone, unicorn: false, confl: pz.confl, brk: null, fvg: !!pz.fvg, ob: !!ob,
+    entry: lc.entry, sl: lv.sl, risk: lc.risk, state: lc.state, fillIdx: lc.fillIdx, entryMode: lc.entryMode, limitPrice: lc.limitPrice, entryNote: lc.entryNote };
+}
+function gradeOfFade(ctx, s, tg, biasInfo) {
+  const minScore = ctx.o.minScore ?? 5, pts = []; let score = 0;
+  const add = (p, t) => { score += p; pts.push(`+${p} ${t}`); };
+  add(s.headPts, s.headText);
+  add(s.disp ? 2 : 1, s.disp ? "strong reversal displacement after the raid" : "reversal candle closed beyond the raid candle");
+  if (s.confl) add(2, "FVG and order block overlap (confluence)"); else add(1, `${s.zone.type} left by the reversal`);
+  if (biasInfo.d1 === s.dir) add(2, "Daily trend agrees"); if (biasInfo.h4 === s.dir) add(1, "H4 trend agrees");
+  if (biasInfo.discount) add(1, s.dir === 1 ? "entry in the discount half of the H4 range" : "entry in the premium half of the H4 range");
+  if (s.kill) add(1, "reversal inside a kill zone");
+  if (/CRT|MSNR/.test(tg.tp2.kind)) add(1, `target is the ${tg.tp2.kind}`); else if (tg.tp2.rr >= 3) add(1, `target ${tg.tp2.rr.toFixed(1)}R away`);
+  const grade = score >= 9 ? "A" : score >= 7 ? "B" : score >= minScore ? "C" : null;
+  return { score, max: 10 + s.headPts, grade, pts, session: getSessionFromServerTime(new Date(tms(ctx.c[s.mssIdx].time))) };
+}
 
+// ── Model 6: CRT (candle range theory) on H4 ─────────────────────────────────────────────────────────────────
+//   C1 is the last CLOSED H4 candle before the current H4 window. C2, the H4 candle that is forming now (or just finished), takes out ONE side of C1
+//   (wick beyond it) and price closes back inside C1's range. The other side of C1 (and its midpoint) is the target. C2 does not have to be finished:
+//   like most CRT traders, the entry is taken on the turn, so the M15 zone left by the reversal is entered once a candle closes beyond the raid candle.
+function buildCrt(ctx, dir) {
+  const { c, atr, n, o, fun, h4 } = ctx, last = n - 1, res = [];
+  if (!h4 || h4.length < 20) return res;
+  const a4 = atrSeries(h4), H4MS = TF_SEC.H4 * 1000, anchor = tms(h4[0].time), tl = tms(c[last].time);
+  const w1 = anchor + Math.floor((tl - anchor) / H4MS) * H4MS;                                  // start of the H4 window holding the newest M15 candle
+  for (const ws of [w1, w1 - H4MS]) {                                                           // C2 = the current window, or the one that just finished
+    const k1 = h4.findIndex((x) => tms(x.time) === ws - H4MS); if (k1 < 1) continue;            // C1 must be a closed H4 candle
+    const c1 = h4[k1], A4 = a4[k1]; if (!A4) continue;
+    const rng = c1.high - c1.low; if (rng < A4 * o.crtMin || rng > A4 * o.crtMax) continue;
+    let s0 = -1, e0 = -1; for (let q = last; q >= 0; q--) { const t = tms(c[q].time); if (t >= ws + H4MS) continue; if (e0 < 0) e0 = q; if (t < ws) break; s0 = q; }
+    if (s0 < 0 || e0 - s0 < 3) continue;
+    let j0 = s0, lo2 = Infinity, hi2 = -Infinity; for (let q = s0; q <= e0; q++) { if (dir === -1 ? c[q].high > c[j0].high : c[q].low < c[j0].low) j0 = q; lo2 = Math.min(lo2, c[q].low); hi2 = Math.max(hi2, c[q].high); }
+    const ext = dir === -1 ? c[j0].high : c[j0].low, poke = dir === -1 ? ext - c1.high : c1.low - ext; if (poke < A4 * o.crtSweep) continue;
+    if (dir === -1 ? lo2 < c1.low : hi2 > c1.high) continue;                                    // took both sides: an outside bar, no edge
+    fun.crtRaids = (fun.crtRaids || 0) + 1;
+    const mid = (c1.high + c1.low) / 2, tside = dir === -1 ? "sell" : "buy";
+    const extraPools = [{ side: tside, price: dir === -1 ? c1.low : c1.high, kind: dir === -1 ? "crtL" : "crtH", i: -1 }, { side: tside, price: mid, kind: "crtM", i: -1 }];
+    const r = fadeTail(ctx, dir, { model: "crt", j0, confWin: o.crtConf, breakPx: ext, inside: [c1.low, c1.high], pool: { side: dir === -1 ? "buy" : "sell", price: dir === -1 ? c1.high : c1.low, kind: dir === -1 ? "crtH" : "crtL", i: -997 }, extraPools,
+      headPts: 2, headText: `H4 CRT: the current H4 candle took the previous candle's ${dir === -1 ? "high" : "low"} and price closed back inside its range`, levelRef: { kind: "crt", label: "previous H4 candle range (C1)", high: c1.high, low: c1.low } });
+    if (r) res.push(r);
+  }
+  return res;
+}
+
+// ── Model 7: MSNR (Malaysian support and resistance) ─────────────────────────────────────────────────────────
+//   Levels come from the CLOSING-price line chart: an A-level is a closing peak, a V-level a closing valley (H4 and Daily), big enough to matter.
+//   FRESH   the level has not been touched since it formed                      -> fade its first touch (A = resistance, V = support)
+//   FLIPPED a candle closed through it and price has not been back since          -> trade its first retest from the other side
+//   Entry: M15 zone after the first touch turns, confirmed by a candle closing beyond the touch candle. Target: the next unused level.
+function msnrLevels(ctx) {
+  if (ctx._ms) return ctx._ms;
+  const { h4, d1, atr, n, o } = ctx, A = atr[n - 1], tol = A * o.msTol, out = [];
+  const scan = (arr, tf, head, maxAge) => {
+    if (!arr || arr.length < 14) return;
+    const a = atrSeries(arr), K = 2, sec = TF_SEC[tf] * 1000, endT = tms(arr[arr.length - 1].time) + sec;
+    for (let p = Math.max(K, arr.length - maxAge); p < arr.length - K; p++) {
+      const L = arr[p].close; let isA = true, isV = true, ext = L;
+      for (let j = p - K; j <= p + K; j++) { if (j === p) continue; if (arr[j].close >= L) isA = false; if (arr[j].close <= L) isV = false; ext = isA ? Math.min(ext, arr[j].close) : Math.max(ext, arr[j].close); }
+      if (!isA && !isV) continue;
+      const At = a[p] || a[p - 1]; if (!At || Math.abs(L - ext) < At * o.msAmp) continue;      // a real swing, not a wiggle
+      let state = "fresh", broken = false;
+      for (let j = p + K + 1; j < arr.length; j++) {
+        const x = arr[j];
+        if (!broken) { if (isA ? x.close > L : x.close < L) { broken = true; state = "flipped"; continue; } if (isA ? x.high >= L - tol : x.low <= L + tol) { state = "used"; break; } }
+        else if (isA ? x.low <= L + tol : x.high >= L - tol) { state = "used"; break; }
+      }
+      if (state === "used") continue;
+      out.push({ price: L, type: isA ? "A" : "V", state, tf, head, endT, dir: state === "fresh" ? (isA ? -1 : 1) : (isA ? 1 : -1) });
+    }
+  };
+  scan(h4, "H4", 2, o.msAgeH4); scan(d1, "D1", 3, o.msAgeD1);
+  ctx._ms = out; return out;
+}
+function buildMsnr(ctx, dir) {
+  const { c, atr, n, o, fun } = ctx, last = n - 1, A = atr[last], tol = A * o.msTol, res = [], all = msnrLevels(ctx);
+  for (const L of all) {
+    if (L.dir !== dir) continue;
+    let jS = -1; for (let q = 0; q <= last; q++) if (tms(c[q].time) >= L.endT) { jS = q; break; }   // candles after the last closed higher-timeframe candle
+    if (jS < 0) continue;
+    let j0 = -1; for (let q = jS; q <= last; q++) if (dir === -1 ? c[q].high >= L.price - tol : c[q].low <= L.price + tol) { j0 = q; break; }   // the FIRST touch
+    if (j0 < 0 || j0 < last - o.msWin) continue;
+    fun.msTouched = (fun.msTouched || 0) + 1;
+    let r = -1; for (let q = j0; q <= Math.min(j0 + o.reclaim, last); q++) if (dir === -1 ? c[q].close < L.price : c[q].close > L.price) { r = q; break; }
+    if (r < 0) continue;                                                                        // closed through it: that is a break, not a rejection
+    fun.msReclaimed = (fun.msReclaimed || 0) + 1;
+    const tside = dir === -1 ? "sell" : "buy";
+    const extraPools = all.filter((x) => (dir === -1 ? x.price < L.price : x.price > L.price)).map((x) => ({ side: tside, price: x.price, kind: x.type === "A" ? "msnrA" : "msnrV", i: -1 }));
+    const nm = `${L.type}-level (${L.tf} close ${L.type === "A" ? "peak" : "valley"})`;
+    const out = fadeTail(ctx, dir, { model: "msnr", j0, r0: r, confWin: 6, pool: { side: dir === -1 ? "buy" : "sell", price: L.price, kind: L.type === "A" ? "msnrA" : "msnrV", i: -996 }, extraPools,
+      headPts: L.head, headText: L.state === "fresh" ? `MSNR: first touch of an unused ${nm} at ${tidy(L.price)}` : `MSNR: first retest of a flipped ${nm} at ${tidy(L.price)}, now ${dir === 1 ? "support" : "resistance"}`,
+      levelRef: { kind: "msnr", label: `${L.state} ${nm}`, price: L.price, state: L.state, tf: L.tf } });
+    if (out) res.push(out);
+  }
+  return res;
+}
+
+const SINGLE_MODELS = { sb: [buildSilverBullets, gradeOfSB], asian: [buildAsian, gradeOfAsian], trendob: [buildTrendOBs, gradeOfTrendOB], crt: [buildCrt, gradeOfFade], msnr: [buildMsnr, gradeOfFade] };
+
+const POOL_LABEL = { asianH: "Asian range high", asianL: "Asian range low", crtH: "CRT range high", crtL: "CRT range low", crtM: "CRT range midpoint", msnrA: "MSNR A-level", msnrV: "MSNR V-level" };
 // next liquidity beyond the entry in the trade direction → TP2 / TP3
 function targets(ctx, s) {
   const { c, atr, n, o, h4, d1 } = ctx, A = atr[n - 1], dir = s.dir, side = dir === -1 ? "sell" : "buy", out = [];
   const consider = (price, kind) => { const rr = (dir === -1 ? s.entry - price : price - s.entry) / s.risk; if (rr > 0.3) out.push({ price, kind, rr }); };
-  for (const p of ctx.pools) if (p.side === side && p.i !== s.pool.i) { if (p.i >= 0 && !unbrokenSince(c, p.i + 1, n - 1, p.price, side)) continue; consider(p.price, p.kind === "asianH" ? "Asian range high" : p.kind === "asianL" ? "Asian range low" : p.kind === "pdh" || p.kind === "pdl" ? p.kind.toUpperCase() : p.kind === "equal" ? "equal " + (dir === -1 ? "lows" : "highs") : "swing " + (dir === -1 ? "low" : "high")); }
+  for (const p of ctx.pools) if (p.side === side && p.i !== s.pool.i) { if (p.i >= 0 && !unbrokenSince(c, p.i + 1, n - 1, p.price, side)) continue; consider(p.price, POOL_LABEL[p.kind] || (p.kind === "pdh" || p.kind === "pdl" ? p.kind.toUpperCase() : p.kind === "equal" ? "equal " + (dir === -1 ? "lows" : "highs") : "swing " + (dir === -1 ? "low" : "high"))); }
   if (h4 && h4.length > 20) { const p4 = pivots(h4.slice(-80), 2); for (const x of (dir === -1 ? p4.lo : p4.hi)) { const sub = h4.slice(-80), later = sub.slice(x.i + 1); if (later.every((b) => (dir === -1 ? b.close > x.price : b.close < x.price))) consider(x.price, "H4 swing " + (dir === -1 ? "low" : "high")); } }
   if (d1 && d1.length > 5) { const w = d1.slice(-10); consider(dir === -1 ? Math.min(...w.map((b) => b.low)) : Math.max(...w.map((b) => b.high)), "10-day " + (dir === -1 ? "low" : "high")); }
   out.sort((a, b) => a.rr - b.rr);
@@ -526,9 +655,9 @@ function staleReason(c, tfSec, now) {
 
 const fr_of = (o) => Math.min(Math.max(Number.isFinite(Number(o.entryFrac)) ? Number(o.entryFrac) : 0.5, 0), 1);
 function analyze(pair, tf, opts = {}) {
-  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, pullback: false, pbWin: 40, pbLeg: 1.8, chaseR: 0.5, classic: false, sb: false, sbBody: 0.5, sbValidMin: 45, asian: false, trendob: false, asWin: 24, asMinRange: 1.5, asMaxRange: 20, asBody: 0.4, tbMiss: 3, ...opts };
-  if ((o.sb || o.asian) && opts.minRR == null) o.minRR = 1.5; // the Silver Bullet and the Asian-range model aim for the nearest liquidity, so they accept a nearer target
-  const only = o.sb ? "sb" : o.asian ? "asian" : o.trendob ? "trendob" : null; // single-model engines run only their own model
+  const o = { entryFrac: 0.5, sweepWin: 30, reclaim: 3, mssMax: 12, validBars: 32, maxAway: 5, slBuf: 0.25, minRisk: 0.6, maxRisk: 3.5, tp1R: 1, minRR: 2, maxRR: 7, openAirR: 3, counterTrend: "block", minScore: 5, pullback: false, pbWin: 40, pbLeg: 1.8, chaseR: 0.5, classic: false, sb: false, sbBody: 0.5, sbValidMin: 45, asian: false, trendob: false, asWin: 24, asMinRange: 1.5, asMaxRange: 20, asBody: 0.4, tbMiss: 3, crt: false, msnr: false, crtWin: 3, crtMin: 0.6, crtMax: 3, crtSweep: 0.05, crtConf: 8, msAmp: 1, msTol: 0.1, msWin: 24, msAgeH4: 120, msAgeD1: 40, ...opts };
+  if ((o.sb || o.asian || o.crt || o.msnr) && opts.minRR == null) o.minRR = 1.5; // the Silver Bullet, Asian-range, CRT and MSNR models aim for the nearest liquidity / level, so they accept a nearer target
+  const only = o.sb ? "sb" : o.asian ? "asian" : o.trendob ? "trendob" : o.crt ? "crt" : o.msnr ? "msnr" : null; // single-model engines run only their own model
   const entryKey = o.sb && tf.M5 && tf.M5.length >= 120 ? "M5" : tf.M15 ? "M15" : tf.H1 ? "H1" : "M5", raw = tf[entryKey]; // the Silver Bullet works best on M5
   if (!raw || raw.length < 80) return { pair, skipped: true, reason: "Not enough candle history (need 80+ on the entry timeframe)" };
   const c = raw.slice(0, -1), d1 = tf.D1?.length > 12 ? tf.D1.slice(0, -1) : null, h4 = tf.H4?.length > 30 ? tf.H4.slice(0, -1) : null; // drop the forming candle
@@ -594,20 +723,21 @@ function analyze(pair, tf, opts = {}) {
   const reasoning = {
     htfBias: { direction: bD.dir === 1 ? "bullish" : bD.dir === -1 ? "bearish" : b4.dir === 1 ? "bullish" : b4.dir === -1 ? "bearish" : "ranging", basis: `Daily: ${bD.note}. H4: ${b4.note}.` },
     session: { name: g.session, inKillZone: KILL.includes(g.session) },
-    structureShift: s.model === "asian" ? { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the raid, a candle closed ${s.dir === -1 ? "below" : "above"} the raid candle at ${f(s.ref.price)}: the sweep of the Asian range is over.` } : s.model === "pullback" || s.model === "sb" || s.model === "trendob" ? { type: "BOS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `Price closed ${s.dir === -1 ? "below" : "above"} the swing at ${f(s.ref.price)} with the trend${s.disp ? " and strong displacement" : ""}; waiting for the pullback into the zone.` } : { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the sweep, a candle closed ${s.dir === -1 ? "below" : "above"} the last internal swing at ${f(s.ref.price)} ${s.disp ? "with strong displacement" : "(weak displacement)"}.` },
-    liquiditySweep: s.model === "pullback" || s.model === "trendob" || (s.model === "sb" && !s.swept) ? null : { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${s.pool.kind === "asianH" ? "Asian range high" : s.pool.kind === "asianL" ? "Asian range low" : s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
+    structureShift: s.model === "crt" || s.model === "msnr" ? { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the ${s.model === "crt" ? "raid of the H4 candle range" : "touch of the level"}, a candle closed ${s.dir === -1 ? "below" : "above"} the raid candle at ${f(s.ref.price)}: the move against the level is confirmed.` } : s.model === "asian" ? { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the raid, a candle closed ${s.dir === -1 ? "below" : "above"} the raid candle at ${f(s.ref.price)}: the sweep of the Asian range is over.` } : s.model === "pullback" || s.model === "sb" || s.model === "trendob" ? { type: "BOS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `Price closed ${s.dir === -1 ? "below" : "above"} the swing at ${f(s.ref.price)} with the trend${s.disp ? " and strong displacement" : ""}; waiting for the pullback into the zone.` } : { type: "MSS", direction: dirTxt, brokenLevel: f(s.ref.price), detail: `After the sweep, a candle closed ${s.dir === -1 ? "below" : "above"} the last internal swing at ${f(s.ref.price)} ${s.disp ? "with strong displacement" : "(weak displacement)"}.` },
+    liquiditySweep: s.model === "pullback" || s.model === "trendob" || (s.model === "sb" && !s.swept) ? null : { direction: dirTxt, sweptPrice: f(s.pool.price), poolType: s.dir === -1 ? "buy_side" : "sell_side", detail: `Price went ${s.dir === -1 ? "above" : "below"} ${f(s.pool.price)} (${POOL_LABEL[s.pool.kind] || s.pool.kind}) to ${f(s.extPx)} and closed back ${s.dir === -1 ? "below" : "above"} it — resting stops were taken.` },
     orderBlock: s.ob ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Order block at the origin of the move.` } : null,
     fvg: s.fvg ? { direction: dirTxt, zone: [f(s.zone.lo), f(s.zone.hi)], detail: `Fair value gap left by the displacement leg.` } : null,
     breaker: s.brk ? { direction: dirTxt, zone: [f(s.brk.lo), f(s.brk.hi)], detail: `Order block that price closed through, so it flipped into a ${dirTxt} breaker; it overlaps the fair value gap.` } : null,
     riskReward: { planned: Number(rr2.toFixed(2)), minimumRequired: o.minRR, meetsMinimum: rr2 >= o.minRR },
     ...(s.sbWindow ? { sbWindow: s.sbWindow } : {}),
     ...(s.range ? { asianRange: { high: f(s.range.hi), low: f(s.range.lo) } } : {}),
+    ...(s.levelRef ? { levelRef: s.levelRef } : {}),
     plan, score: g.score, scoreMax: g.max ?? (s.model === "sb" ? 10 : 12), scorePoints: g.pts, counterTrend: !!best.counter,
     lifecycle: { state: s.state, createdAt: new Date().toISOString(), notified: {} },
-    gradeExplanation: `${s.model === "pullback" ? "Trend pullback · " : s.model === "sb" ? "Silver Bullet · " : s.model === "asian" ? "Asian range sweep · " : s.model === "trendob" ? "Trend order block · " : ""}Grade ${g.grade} · score ${g.score}/${g.max ?? (s.model === "sb" ? 10 : 12)}. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
+    gradeExplanation: `${s.model === "pullback" ? "Trend pullback · " : s.model === "sb" ? "Silver Bullet · " : s.model === "asian" ? "Asian range sweep · " : s.model === "trendob" ? "Trend order block · " : s.model === "crt" ? "CRT · " : s.model === "msnr" ? "MSNR · " : ""}Grade ${g.grade} · score ${g.score}/${g.max ?? (s.model === "sb" ? 10 : 12)}. ${g.pts.join(" · ")}.${tg.note ? " Note: " + tg.note + "." : ""}`,
   };
   return {
-    pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.model === "pullback" ? "pullback" : s.model === "sb" ? "silver_bullet" : s.model === "asian" ? "asian_sweep" : s.model === "trendob" ? "trend_ob" : s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
+    pair, skipped: false, direction: dirTxt, grade: g.grade, model: s.model === "pullback" ? "pullback" : s.model === "sb" ? "silver_bullet" : s.model === "asian" ? "asian_sweep" : s.model === "trendob" ? "trend_ob" : s.model === "crt" ? "crt_range" : s.model === "msnr" ? "msnr_level" : s.unicorn ? "unicorn" : "sweep_mss_poi", htfBias: reasoning.htfBias.direction, session: g.session,
     entry: tidy(s.entry), stopLoss: tidy(s.sl), takeProfit: tidy(tg.tp2.price), plannedRR: Number(rr2.toFixed(2)),
     confluences: g.pts.map((x) => x.replace(/^\+\d+ /, "")).concat([`${s.entryMode === "market" ? "Market entry about" : "Limit entry"} ${tidy(s.entry)} in ${s.zone.type} ${tidy(s.zone.lo)}–${tidy(s.zone.hi)}`, `TP1 ${plan.tp1.price} (1R) · TP2 ${plan.tp2.price} (${plan.tp2.rr}R, ${plan.tp2.basis})${plan.tp3 ? ` · TP3 ${plan.tp3.price} (${plan.tp3.rr}R)` : ""}`]),
     reasoning, funnel: fun, candleTime: tms(c[s.mssIdx].time), state: s.state, plan, atr: atr[n - 1], lastCandleTime: lastT,

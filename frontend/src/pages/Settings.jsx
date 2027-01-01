@@ -319,11 +319,11 @@ export default function Settings() {
 
         <div>
           <label className="label">Active signal engine</label>
-          <select className="input max-w-xs" value={["silverbullet", "asian", "trendob", "classic"].includes(edgeData.signal_engine) ? edgeData.signal_engine : "primary"} onChange={(e) => saveEntryFrac(e.target.value, "signal_engine")}>
+          <select className="input max-w-xs" value={["silverbullet", "crt", "msnr", "classic"].includes(edgeData.signal_engine) ? edgeData.signal_engine : "primary"} onChange={(e) => saveEntryFrac(e.target.value, "signal_engine")}>
             <option value="primary">Primary (default): sweep, shift, true ICT unicorn zone</option>
             <option value="silverbullet">Silver Bullet: FVG entries in the 03-04, 10-11 and 14-15 New York windows</option>
-            <option value="asian">Asian sweep: raid of the Asian range high/low at the London open</option>
-            <option value="trendob">Trend OB: break of structure, then a limit order in the order block</option>
+            <option value="crt">CRT: an H4 candle takes the previous H4 candle's high/low and closes back inside</option>
+            <option value="msnr">MSNR: first touch of a fresh A/V level, or first retest of a flipped one</option>
             <option value="classic">Classic: the previous engine, frozen for comparison</option>
           </select>
           <p className="text-xs text-muted mt-1">

@@ -1,13 +1,14 @@
 import { useEffect, useState, useCallback } from "react";
 import { supabase } from "./supabaseClient";
 
-// Five signal engines run side by side. "primary" is the redesigned engine and the default; "silverbullet" is the ICT Silver Bullet (time-boxed FVG entries); "asian" raids the Asian range at the London open; "trendob" retests a trend order block; "classic" is the previous logic frozen as a yardstick.
+// Five signal engines run side by side. "primary" is the redesigned engine and the default; "silverbullet" is the ICT Silver Bullet (time-boxed FVG entries); "crt" is candle range theory on H4; "msnr" fades fresh / flipped Malaysian support and resistance levels; "classic" is the previous logic frozen as a yardstick.
+// "asian" and "trendob" were retired after the all-pairs backtest: they no longer run, but old signals stored under them still map to a label.
 // The ACTIVE engine decides whose signals send alerts, get the AI second opinion and show on the Terminal chart. All are always stored and comparable.
 const KEY = "signal_engine";
-export const MODEL_ENGINE = { silver_bullet: "silverbullet", asian_sweep: "asian", trend_ob: "trendob" };
+export const MODEL_ENGINE = { silver_bullet: "silverbullet", crt_range: "crt", msnr_level: "msnr", asian_sweep: "asian", trend_ob: "trendob" };
 export const engineOf = (s) => (typeof s?.model === "string" && s.model.startsWith("classic_") ? "classic" : MODEL_ENGINE[s?.model] || "primary");
-export const ENGINES = ["primary", "silverbullet", "asian", "trendob", "classic"];
-export const ENGINE_LABEL = { primary: "Primary", silverbullet: "Silver Bullet", asian: "Asian sweep", trendob: "Trend OB", classic: "Classic (previous)" };
+export const ENGINES = ["primary", "silverbullet", "crt", "msnr", "classic"];
+export const ENGINE_LABEL = { primary: "Primary", silverbullet: "Silver Bullet", crt: "CRT (H4 range)", msnr: "MSNR (levels)", classic: "Classic (previous)", asian: "Asian sweep (retired)", trendob: "Trend OB (retired)" };
 const pick = (v) => (ENGINES.includes(v) ? v : "primary");
 
 export function useActiveEngine() {

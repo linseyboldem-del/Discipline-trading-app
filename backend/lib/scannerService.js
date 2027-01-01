@@ -72,7 +72,7 @@ async function userEngineOpts(userId) {
   return { ...profileOpts(prof), ...(ef != null ? { entryFrac: ef } : {}), _profile: prof };
 }
 
-// Which engine's signals drive alerts, the AI second opinion and the Terminal: "primary" (default), "silverbullet", "asian", "trendob" or "classic". All engines always run and are always stored, so they can be compared.
+// Which engine's signals drive alerts, the AI second opinion and the Terminal: "primary" (default), "silverbullet", "crt", "msnr" or "classic". All engines always run and are always stored, so they can be compared.
 async function userActiveEngine(userId) {
   try { const r = await supabaseAdmin.from("edge_settings").select("data").eq("user_id", userId).maybeSingle(); const v = r?.data?.data?.signal_engine; return ENGINES.includes(v) ? v : "primary"; } catch { return "primary"; }
 }

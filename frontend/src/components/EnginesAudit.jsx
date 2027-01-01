@@ -6,11 +6,11 @@ const tone = (v) => (v > 0 ? "text-good" : v < 0 ? "text-bad" : "text-body");
 export const ENGINE_LIST = [
   ["primary", "Primary (sweep, shift, true unicorn)"],
   ["silverbullet", "Silver Bullet (time-boxed FVG)"],
-  ["asian", "Asian-range sweep (London open)"],
-  ["trendob", "Trend order block retest"],
+  ["crt", "CRT (H4 candle range sweep)"],
+  ["msnr", "MSNR (fresh / flipped A-V level)"],
   ["classic", "Classic (previous engine)"],
 ];
-const KEY = "engine_audit_v2";
+const KEY = "engine_audit_v3";   // v3: rows carry the first/second-half flag and results carry the random-entry control
 export const EXITS = [["standard", "Partial at 1R + breakeven (today)", 4], ["tp2", "Hold to TP2, no breakeven", 5], ["f15", "Fixed 1.5R, no breakeven", 6]];
 const KILL = ["london", "ny_am", "ny_pm"];
 const SESSION = { london: "London kill zone", ny_am: "NY AM kill zone", ny_pm: "NY PM kill zone", asian: "Asian session", other: "Off-hours" };
@@ -22,7 +22,7 @@ function stats(rs) {
 }
 
 // keep only what the pooled table needs, so a full run fits comfortably in localStorage
-const compact = (r) => ({ overall: { signals: r.overall.signals, filled: r.overall.filled, missed: r.overall.missed, avgR: r.overall.avgR, totalR: r.overall.totalR }, rows: r.rows || [], from: r.from, to: r.to, coverage: r.coverage ?? 1, truncated: !!r.truncated });
+const compact = (r) => ({ overall: { signals: r.overall.signals, filled: r.overall.filled, missed: r.overall.missed, avgR: r.overall.avgR, totalR: r.overall.totalR }, rows: r.rows || [], baseline: r.baseline && r.baseline.poolAvgR != null ? { avg: r.baseline.poolAvgR, p: r.baseline.pValue } : null, from: r.from, to: r.to, coverage: r.coverage ?? 1, truncated: !!r.truncated });
 
 // pool every pair's closed trades so the confidence range reflects ALL trades of an engine, not one pair
 function pool(perPair) {
@@ -33,14 +33,17 @@ function pool(perPair) {
   const se = sd != null ? sd / Math.sqrt(n) : null, h = se != null ? 1.96 * se : null;
   const wins = rs.filter((x) => x > 0.05), losses = rs.filter((x) => x < -0.05);
   const gw = wins.reduce((a, b) => a + b, 0), gl = Math.abs(losses.reduce((a, b) => a + b, 0));
+  const half = (k) => { const h = ok.flatMap((x) => (x.rows || []).filter((t) => t[7] === k).map((t) => t[4])); return { n: h.length, mean: h.length ? h.reduce((a, b) => a + b, 0) / h.length : null }; };
+  const cb = ok.filter((x) => x.baseline && x.overall.filled), cw = cb.reduce((a, x) => a + x.overall.filled, 0);   // random entries with the same stops and targets, weighted by each pair's trade count
   const weeks = ok.reduce((a, x) => a + Math.max(0, (new Date(x.to) - new Date(x.from)) / (7 * 864e5)), 0);
   return {
     pairs: ok.length, signals: ok.reduce((a, x) => a + (x.overall.signals || 0), 0), filled: ok.reduce((a, x) => a + (x.overall.filled || 0), 0), n, mean, se, lo: h != null ? mean - h : null, hi: h != null ? mean + h : null,
     total: rs.reduce((a, b) => a + b, 0), winRate: wins.length + losses.length ? (wins.length / (wins.length + losses.length)) * 100 : null, pf: gl > 0 ? gw / gl : null,
-    inProfit: ok.filter((x) => (x.rows || []).reduce((a, t) => a + t[4], 0) > 0).length, weeks, cut: ok.filter((x) => x.truncated).length,
+    h1: half(0), h2: half(1), control: cw ? cb.reduce((a, x) => a + x.baseline.avg * x.overall.filled, 0) / cw : null, inProfit: ok.filter((x) => (x.rows || []).reduce((a, t) => a + t[4], 0) > 0).length, weeks, cut: ok.filter((x) => x.truncated).length,
   };
 }
-const verdict = (p) => (p.n < 30 ? "too few trades" : p.lo > 0 ? "edge likely" : p.hi < 0 ? "losing" : "unproven");
+// "edge likely" needs the likely range above zero AND a positive average in both halves of the history; otherwise a lucky stretch can look like an edge
+const verdict = (p) => (p.n < 30 ? "too few trades" : p.lo > 0 ? (p.h1.mean > 0 && p.h2.mean > 0 ? "edge likely" : "halves disagree") : p.hi < 0 ? "losing" : "unproven");
 
 const Rng = ({ x }) => <td className={x.lo > 0 ? "text-good" : x.hi < 0 ? "text-bad" : ""}>{x.lo != null ? `${f(x.lo)} to ${f(x.hi)}` : "—"}</td>;
 function ExitsAndBreakdowns({ res, rows }) {
@@ -146,12 +149,12 @@ export default function EnginesAudit({ pairs, step, minGrade, costAtr, entryFrac
       {rows.length > 0 && (
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
-            <thead className="text-xs text-muted"><tr><th className="py-1">Engine (best avg R first)</th><th>Pairs</th><th>Setups</th><th>Per pair per week</th><th>Filled</th><th>Win rate</th><th>Avg R / trade</th><th>Likely avg R (95%)</th><th>Total R</th><th>Profit factor</th><th>Pairs in profit</th><th>Verdict</th></tr></thead>
+            <thead className="text-xs text-muted"><tr><th className="py-1">Engine (best avg R first)</th><th>Pairs</th><th>Setups</th><th>Per pair per week</th><th>Filled</th><th>Win rate</th><th>Avg R / trade</th><th>Likely avg R (95%)</th><th title="Average R of the first and second half of the replayed history">1st half</th><th>2nd half</th><th title="Random entries with the same stops, targets and costs">Random control</th><th>Total R</th><th>Profit factor</th><th>Pairs in profit</th><th>Verdict</th></tr></thead>
             <tbody>{rows.map(({ k, label, p }) => (
               <tr key={k} className="border-t border-line">
                 <td className="py-1 font-medium">{label}</td><td>{p.pairs}/{pairs.length}</td><td>{p.signals}</td><td>{p.weeks ? f(p.signals / p.weeks) : "—"}</td><td>{p.n}</td><td>{p.winRate == null ? "—" : `${f(p.winRate, 1)}%`}</td>
-                <td className={tone(p.mean)}>{f(p.mean, 3)}</td><td className={p.lo > 0 ? "text-good" : p.hi < 0 ? "text-bad" : ""}>{p.lo != null ? `${f(p.lo)} to ${f(p.hi)}` : "—"}</td><td className={tone(p.total)}>{f(p.total)}</td><td>{f(p.pf)}</td><td>{p.inProfit}/{p.pairs}</td>
-                <td className={verdict(p) === "edge likely" ? "text-good" : verdict(p) === "losing" ? "text-bad" : "text-muted"}>{verdict(p)}</td>
+                <td className={tone(p.mean)}>{f(p.mean, 3)}</td><td className={p.lo > 0 ? "text-good" : p.hi < 0 ? "text-bad" : ""}>{p.lo != null ? `${f(p.lo)} to ${f(p.hi)}` : "—"}</td><td className={tone(p.h1.mean)}>{p.h1.mean == null ? "—" : `${f(p.h1.mean, 3)} (${p.h1.n})`}</td><td className={tone(p.h2.mean)}>{p.h2.mean == null ? "—" : `${f(p.h2.mean, 3)} (${p.h2.n})`}</td><td className={tone(p.control)}>{p.control == null ? "—" : f(p.control, 3)}</td><td className={tone(p.total)}>{f(p.total)}</td><td>{f(p.pf)}</td><td>{p.inProfit}/{p.pairs}</td>
+                <td className={verdict(p) === "edge likely" ? "text-good" : verdict(p) === "losing" ? "text-bad" : verdict(p) === "halves disagree" ? "text-warn" : "text-muted"}>{verdict(p)}</td>
               </tr>))}</tbody>
           </table>
           {lead ? (
@@ -162,7 +165,7 @@ export default function EnginesAudit({ pairs, step, minGrade, costAtr, entryFrac
               {lead.a.p.lo <= 0 ? " Also, even the leader's likely range still includes zero, so none of the engines has a proven edge yet." : ""}
             </p>
           ) : <p className="text-sm mt-3 text-muted">Engines need at least 30 filled trades each before they can be ranked against each other.</p>}
-          <p className="text-xs text-muted mt-2">How to decide: keep the engine with the best <b>Avg R</b> whose likely range stays above zero, and prefer one that is profitable on most pairs ("Pairs in profit") over one carried by a single pair. Engines are tested on the same history, so their results are not fully independent and the gap test is only approximate. Past results do not guarantee future results.</p>
+          <p className="text-xs text-muted mt-2">How to decide: keep the engine with the best <b>Avg R</b> whose likely range stays above zero, and prefer one that is profitable on most pairs ("Pairs in profit") over one carried by a single pair. Engines are tested on the same history, so their results are not fully independent and the gap test is only approximate. <b>1st half / 2nd half</b> split each engine's trades by date: a real edge should be positive in both. <b>Random control</b> is what entries at random moments, with the same stops, targets and costs, would have averaged; an engine should beat it clearly. With {rows.length} engines compared, one of them clearing zero by luck alone is likely, so treat any winner as a candidate until it also holds in both halves and then on demo. Past results do not guarantee future results.</p>
           <ExitsAndBreakdowns res={res} rows={rows} />
           <details className="mt-3 text-sm"><summary className="cursor-pointer text-muted">Per pair (avg R and filled trades)</summary>
             <table className="w-full text-left mt-2"><thead className="text-xs text-muted"><tr><th className="py-1">Pair</th>{rows.map((r) => <th key={r.k}>{ENGINE_LIST.find((e) => e[0] === r.k)[1].split(" (")[0]}</th>)}</tr></thead>

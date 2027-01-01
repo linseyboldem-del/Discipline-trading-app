@@ -93,7 +93,7 @@ export default function Backtest() {
         <div><p className="text-xs text-muted mb-1">Signal profile</p>
           <select className="input" value={profile} onChange={(e) => setProfile(e.target.value)}><option value="strict">Strict (today)</option><option value="balanced">Balanced</option><option value="wide">Wide</option></select></div>
         <div><p className="text-xs text-muted mb-1">Signal engine</p>
-          <select className="input" value={engine} onChange={(e) => setEngine(e.target.value)}><option value="primary">Primary (default)</option><option value="silverbullet">Silver Bullet (time-boxed FVG)</option><option value="asian">Asian-range sweep (London open)</option><option value="trendob">Trend order block retest</option><option value="classic">Classic (previous engine)</option></select></div>
+          <select className="input" value={engine} onChange={(e) => setEngine(e.target.value)}>{ENGINE_LIST.map(([k, l]) => <option key={k} value={k}>{k === "primary" ? "Primary (default)" : l}</option>)}</select></div>
         <button onClick={run} disabled={busy || !pair} className="btn-primary flex items-center gap-2"><Play size={15} /> {busy ? "Replaying history…" : "Run backtest"}</button>
         <button onClick={compare} disabled={busy || !pair} className="btn-secondary" title="Runs the same history three times, once per entry placement">Compare entry placements</button>
         <button onClick={compareEngines} disabled={busy || !pair} className="btn-secondary" title="Runs this pair through all five engines">Compare engines (this pair)</button>
@@ -191,7 +191,7 @@ export default function Backtest() {
             </div>)}
 
           <div className="grid md:grid-cols-3 gap-4">
-            {[["By grade", r.byGrade], ["By session", r.bySession], ["Long vs short", r.byDirection], ["Kill zone", r.byKillZone || {}], ...(Object.keys(r.bySbWindow || {}).length ? [["Silver Bullet window", r.bySbWindow]] : [])].map(([title, m]) => (
+            {[["By grade", r.byGrade], ["By session", r.bySession], ["Long vs short", r.byDirection], ["Kill zone", r.byKillZone || {}], ["First vs second half of the history", r.byHalf || {}], ...(Object.keys(r.bySbWindow || {}).length ? [["Silver Bullet window", r.bySbWindow]] : [])].map(([title, m]) => (
               <div key={title} className="card text-sm">
                 <p className="text-xs text-muted uppercase mb-2">{title}</p>
                 {Object.entries(m).length === 0 && <p className="text-muted">—</p>}
