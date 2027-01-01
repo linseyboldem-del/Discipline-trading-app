@@ -13,6 +13,25 @@ const toBar = (c) => ({
   open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close),
 });
 
+// MT5 candle times are in the broker's server clock (XM: UTC+2 winter, UTC+3 summer). The chart shows your own local time.
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const p2 = (n) => String(n).padStart(2, "0");
+function athensOffsetSec() {
+  try {
+    const f = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Athens", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(new Date());
+    const g = (t) => Number(f.find((x) => x.type === t).value);
+    return Math.round((Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute")) - Math.floor(Date.now() / 60000) * 60000) / 1000);
+  } catch { return 7200; }
+}
+function makeFormatters(offRef) {
+  const local = () => -new Date().getTimezoneOffset() * 60;
+  const shifted = (t) => new Date((Number(t) - offRef.current + local()) * 1000);
+  return {
+    time: (t) => { if (typeof t !== "number") return ""; const d = shifted(t); return `${d.getUTCDate()} ${MON[d.getUTCMonth()]} '${String(d.getUTCFullYear()).slice(2)}  ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`; },
+    tick: (t, type) => { if (typeof t !== "number") return ""; const d = shifted(t); return type === 0 ? String(d.getUTCFullYear()) : type === 1 ? MON[d.getUTCMonth()] : type === 2 ? String(d.getUTCDate()) : `${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`; },
+  };
+}
+
 const THEME = {
   bg: "#0a1124", text: "#8b9aba", grid: "#142039", border: "#22304f",
   up: "#26a69a", down: "#ef5350", buy: "#2f9e5b", sell: "#d9534f", pending: "#d6a53a", signal: "#6ea8fe",
@@ -21,6 +40,7 @@ const THEME = {
 export default function ChartPane({ pair, timeframe, quote, spec, positions = [], signal, pairSignals = [], histSignal = null, ai = null, draft = null, interactive = false, compact = false, tools = false, onModify, onDraftMove, onAtr, onUseInOrder, onError }) {
   const boxRef = useRef(null);
   const chartRef = useRef(null);
+  const serverOffRef = useRef(athensOffsetSec());
   const seriesRef = useRef(null);
   const lastBarRef = useRef(null);
   const linesRef = useRef(new Map()); // key -> { line, drag }
@@ -41,7 +61,8 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
       grid: { vertLines: { color: THEME.grid }, horzLines: { color: THEME.grid } },
       crosshair: { mode: CrosshairMode.Normal },
       rightPriceScale: { borderColor: THEME.border, scaleMargins: { top: 0.1, bottom: 0.1 } },
-      timeScale: { borderColor: THEME.border, timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      timeScale: { borderColor: THEME.border, timeVisible: true, secondsVisible: false, rightOffset: 6, tickMarkFormatter: makeFormatters(serverOffRef).tick },
+      localization: { timeFormatter: makeFormatters(serverOffRef).time },
       handleScroll: !compact ? true : false,
       handleScale: !compact ? true : false,
     });
@@ -180,6 +201,16 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
   useEffect(() => {
     const last = lastBarRef.current, series = seriesRef.current;
     if (!quote || !last || !series) return;
+    // learn the broker's clock offset from a fresh tick (tick.time is in server time) and relabel the time axis in local time
+    const tq = Number(quote.time);
+    if (tq > 0 && (quote.ageSec ?? 99) < 10) {
+      const off = Math.round((tq - Date.now() / 1000) / 1800) * 1800;
+      if (off >= 3600 && off <= 14400 && off !== serverOffRef.current && chartRef.current) {
+        serverOffRef.current = off;
+        const f = makeFormatters(serverOffRef);
+        chartRef.current.applyOptions({ localization: { timeFormatter: f.time }, timeScale: { tickMarkFormatter: f.tick } });
+      }
+    }
     // When a new candle period has started but the bridge has not delivered that candle yet, open it here from the live tick
     // (the real candle replaces it on the next poll) so the chart never sits a candle behind the price.
     const per = TF_SEC[timeframe], qt = Number(quote.time);
@@ -225,8 +256,8 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
     if (dr && !compact) {
       const col = dr.side === "long" ? THEME.buy : THEME.sell;
       if (dr.entry != null && dr.otype !== "market") out.push({ key: "dr:en", price: dr.entry, color: THEME.pending, style: LineStyle.Solid, width: 1, title: `${dr.side === "long" ? "BUY" : "SELL"} ${dr.otype.toUpperCase()}`, drag: { draft: "entry" } });
-      if (dr.sl != null) out.push({ key: "dr:sl", price: dr.sl, color: THEME.sell, style: LineStyle.Dashed, width: 2, title: `SL (new) ${dr.slMoney != null ? "-$" + dr.slMoney.toFixed(2) : ""}`, drag: { draft: "sl" } });
-      if (dr.tp != null) out.push({ key: "dr:tp", price: dr.tp, color: THEME.buy, style: LineStyle.Dashed, width: 2, title: `TP (new) ${dr.tpMoney != null ? "+$" + dr.tpMoney.toFixed(2) : ""}`, drag: { draft: "tp" } });
+      if (dr.sl != null) out.push({ key: "dr:sl", price: dr.sl, color: THEME.sell, style: LineStyle.Dashed, width: 2, title: `SL ${dr.slMoney != null ? "-$" + dr.slMoney.toFixed(2) : ""}${dr.lots != null ? " · " + dr.lots + " lots" : ""}${dr.riskPct != null ? " · " + dr.riskPct.toFixed(2) + "%" : ""}`, drag: { draft: "sl" } });
+      if (dr.tp != null) out.push({ key: "dr:tp", price: dr.tp, color: THEME.buy, style: LineStyle.Dashed, width: 2, title: `TP ${dr.tpMoney != null ? "+$" + dr.tpMoney.toFixed(2) : ""}${dr.rr != null ? " · " + dr.rr.toFixed(2) + "R" : ""}`, drag: { draft: "tp" } });
       void col;
     }
     if (signal && !compact) {
@@ -269,7 +300,7 @@ export default function ChartPane({ pair, timeframe, quote, spec, positions = []
       else linesRef.current.set(w.key, { line: series.createPriceLine(opts), drag: w.drag, price: w.price });
     }
   }
-  const sig = JSON.stringify([positions.map((p) => [p.id, p.status, p.entry_price, p.stop_loss, p.take_profit, p.lots]), signal?.id, histSignal?.id, histSignal?.reasoning?.lifecycle?.state, ai?.id, draft && [draft.side, draft.otype, draft.entry, draft.sl, draft.tp, draft.slMoney, draft.tpMoney]]);
+  const sig = JSON.stringify([positions.map((p) => [p.id, p.status, p.entry_price, p.stop_loss, p.take_profit, p.lots]), signal?.id, histSignal?.id, histSignal?.reasoning?.lifecycle?.state, ai?.id, draft && [draft.side, draft.otype, draft.entry, draft.sl, draft.tp, draft.slMoney, draft.tpMoney, draft.lots, draft.rr]]);
   useEffect(syncLines, [sig, quote?.bid, quote?.ask, spec?.tick_size, spec?.tick_value, compact]);
 
   // ---- drag SL/TP lines --------------------------------------------------

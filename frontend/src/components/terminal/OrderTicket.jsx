@@ -65,9 +65,9 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
     const money = (p) => (p != null && calc ? calc.lots * riskPerLot(entry, p, spec) : null);
     onDraft?.(slP == null && tpP == null ? null : {
       pair, side, otype, entry: otype === "market" ? null : (price === "" ? null : Number(price)),
-      sl: slP, tp: tpP, slMoney: money(slP), tpMoney: money(tpP),
+      sl: slP, tp: tpP, slMoney: money(slP), tpMoney: money(tpP), lots: calc?.lots ?? null, rr: calc?.rr ?? null, riskPct: calc?.riskPct ?? null,
     });
-  }, [slP, tpP, side, otype, price, calc?.lots, pair]);
+  }, [slP, tpP, side, otype, price, calc?.lots, calc?.rr, pair]);
   useEffect(() => () => onDraft?.(null), []);
 
   // clicking BUY / SELL with no stop yet drops a sensible default on the chart: ATR x1.5 stop, ~2.2R target
@@ -157,8 +157,9 @@ export default function OrderTicket({ pair, quote, spec, account, criteriaDone, 
       <div className="tm-two">
         <label className="tm-field"><span>Risk per trade %</span>
           <input type="number" step="0.1" value={riskPct} onChange={(e) => { setRiskPct(e.target.value); setLotsInput(""); }} />
+          <div className="tm-chips">{[0.25, 0.5, 1, 2].filter((v) => !account || v <= account.maxRiskPct + 1e-9).map((v) => <button type="button" key={v} className={Number(riskPct) === v ? "on" : ""} onClick={() => { setRiskPct(String(v)); setLotsInput(""); }}>{v}%</button>)}</div>
         </label>
-        <label className="tm-field"><span>Lots {calc && lotsInput === "" ? "(auto)" : ""}</span>
+        <label className="tm-field"><span>Lots {calc && lotsInput === "" ? "(auto from risk %)" : "(manual)"}{lotsInput !== "" && <button type="button" className="tm-linkbtn" onClick={() => setLotsInput("")}> reset to auto</button>}</span>
           <input type="number" step={spec.volume_step} value={lotsInput !== "" ? lotsInput : calc ? calc.auto : ""} onChange={(e) => setLotsInput(e.target.value)} />
         </label>
       </div>

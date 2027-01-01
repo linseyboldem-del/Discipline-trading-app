@@ -8,8 +8,8 @@ import { supabase } from "./supabaseClient";
 const KEY = "signal_engine";
 export const MODEL_ENGINE = { ema_pullback: "ematp", donchian_breakout: "donchian", opening_range: "orb", mean_reversion: "meanrev", silver_bullet: "silverbullet", crt_range: "crt", msnr_level: "msnr", asian_sweep: "asian", trend_ob: "trendob" };
 export const engineOf = (s) => (typeof s?.model === "string" && s.model.startsWith("classic_") ? "classic" : MODEL_ENGINE[s?.model] || "primary");
-export const ENGINES = ["primary", "classic", "ematp", "donchian", "orb", "meanrev"];
-export const ENGINE_LABEL = { primary: "Primary", classic: "Classic (previous)", ematp: "EMA pullback", donchian: "Donchian breakout", orb: "Opening-range breakout", meanrev: "Mean reversion", silverbullet: "Silver Bullet (retired)", crt: "CRT (retired)", msnr: "MSNR (retired)", asian: "Asian sweep (retired)", trendob: "Trend OB (retired)" };
+export const ENGINES = ["primary", "classic", "donchian"];
+export const ENGINE_LABEL = { primary: "Primary", classic: "Classic (previous)", donchian: "Donchian breakout", ematp: "EMA pullback (retired)", orb: "Opening-range breakout (retired)", meanrev: "Mean reversion (retired)", silverbullet: "Silver Bullet (retired)", crt: "CRT (retired)", msnr: "MSNR (retired)", asian: "Asian sweep (retired)", trendob: "Trend OB (retired)" };
 const pick = (v) => (ENGINES.includes(v) ? v : "primary");
 
 export function useActiveEngine() {

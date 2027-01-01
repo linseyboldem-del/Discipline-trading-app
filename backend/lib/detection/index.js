@@ -5,7 +5,8 @@
 //   "classic": the previous primary logic frozen as a yardstick (FVG+OB "unicorn", limit-only entries). Its signals are stored with model "classic_*".
 //   "silverbullet": ICT Silver Bullet: displacement + FVG inside the 03-04, 10-11 and 14-15 New York windows.
 //   "crt": candle range theory on H4 (model "crt_range"). "msnr": Malaysian support and resistance, fresh / flipped A and V levels (model "msnr_level").
-//   "ematp" (model "ema_pullback"), "donchian" ("donchian_breakout"), "orb" ("opening_range"), "meanrev" ("mean_reversion"): plain rule-based strategies, market entries.
+//   "donchian" (model "donchian_breakout"): plain rule-based H4 channel breakout, market entry. It is the only engine besides primary and classic that still runs.
+//   "ematp", "orb", "meanrev" (and the older silverbullet / asian / trendob / crt / msnr) are retired: code and stored rows stay, they no longer run.
 //   RETIRED after the all-pairs backtests (negative or no better than random entries): "asian", "trendob", "silverbullet", "crt", "msnr". Their code and model names stay so
 //   signals already stored still map to them, but they no longer run in the scanner and cannot be chosen.
 const { analyze } = require("./engine");
@@ -28,5 +29,5 @@ function analyzeWith(engine, pair, candlesByTimeframe, opts = {}) {
 const MODEL_ENGINE = Object.fromEntries(Object.entries(ENGINE_MODEL).map(([e, m]) => [m, e]));
 const engineOfModel = (m) => (typeof m === "string" && m.startsWith("classic_") ? "classic" : MODEL_ENGINE[m] || "primary");
 const isClassicModel = (m) => typeof m === "string" && m.startsWith("classic_");
-const ENGINES = ["primary", "classic", "ematp", "donchian", "orb", "meanrev"]; // the engines that run in the scanner and can be chosen
+const ENGINES = ["primary", "classic", "donchian"]; // the engines that run in the scanner and can be chosen
 module.exports = { analyzePair, analyzeWith, isClassicModel, engineOfModel, ENGINES, ENGINE_MODEL, ...require("./profiles") };

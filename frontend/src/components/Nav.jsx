@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { LayoutDashboard, NotebookPen, ShieldCheck, Brain, Settings, LogOut, CandlestickChart, Radar, Sun, Moon, Sunrise, Newspaper, Lock, BookOpen, HeartPulse, Sparkles, GraduationCap, Plug, Bot, Menu, X, FlaskConical, Activity } from "lucide-react";
+import { Rewind, LayoutDashboard, NotebookPen, ShieldCheck, Brain, Settings, LogOut, CandlestickChart, Radar, Sun, Moon, Sunrise, Newspaper, Lock, BookOpen, HeartPulse, Sparkles, GraduationCap, Plug, Bot, Menu, X, FlaskConical, Activity } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { useTheme } from "../lib/ThemeContext";
 import Logo from "./Logo";
@@ -15,6 +15,7 @@ const groups = [
   { title: "Trade", links: [
     { to: "/today", label: "Today", icon: Sunrise, c: C.amber },
     { to: "/terminal", label: "Terminal", icon: CandlestickChart, c: C.teal, hot: true },
+    { to: "/replay", label: "Bar Replay", icon: Rewind, c: C.pink },
     { to: "/signals", label: "Signals", icon: Radar, c: C.sky },
     { to: "/ai", label: "AI Analyst", icon: Bot, c: C.violet },
     { to: "/backtest", label: "Backtest", icon: FlaskConical, c: C.teal },

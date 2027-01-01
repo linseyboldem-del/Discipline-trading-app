@@ -119,10 +119,10 @@ export default function Signals() {
             <button onClick={async () => { try { await saveEngine(shown); setEngMsg(`${ENGINE_LABEL[shown]} is now the active engine: its signals send alerts, get the AI opinion and show on the Terminal chart.`); } catch (e) { setEngMsg(e.message); } }} className="px-3 py-1.5 rounded-lg text-sm border border-gold text-gold">Make {ENGINE_LABEL[shown]} the active engine</button>
           )}
         </div>
-        <p className="text-xs text-muted">All engines scan every pair on every scan and keep their own signals, so you can judge them on real results. <b>Primary</b> is the redesigned engine (true ICT unicorn zones, honest limit / market entries). <b>EMA pullback</b> buys dips to the H4 EMA20 (sells rallies) in the Daily trend. <b>Donchian breakout</b> follows an H4 close beyond the prior 20-candle high or low. <b>Opening-range breakout</b> trades the break of the first hour after the London and New York opens. <b>Mean reversion</b> fades an H4 close outside its Bollinger band when the Daily trend is flat. These four enter at market when their rule triggers. <b>Classic</b> is the previous logic frozen as a yardstick. The <b>active</b> engine decides which signals send alerts, get the AI second opinion and appear on the Terminal chart.</p>
+        <p className="text-xs text-muted">All engines scan every pair on every scan and keep their own signals, so you can judge them on real results. <b>Primary</b> is the redesigned engine (true ICT unicorn zones, honest limit / market entries). <b>Donchian breakout</b> follows an H4 close beyond the prior 20-candle high or low in the direction of the Daily trend, and enters at market. <b>Classic</b> is the previous logic frozen as a yardstick. The <b>active</b> engine decides which signals send alerts, get the AI second opinion and appear on the Terminal chart.</p>
         {engMsg && <p className="text-xs text-good">{engMsg}</p>}
         {stats?.byEngine && (
-          <div className="grid md:grid-cols-3 xl:grid-cols-6 gap-3">
+          <div className="grid md:grid-cols-3 xl:grid-cols-3 gap-3">
             {ENGINES.map((k) => { const b = stats.byEngine[k]; return (
               <div key={k} className={`rounded-lg border p-3 text-sm ${shown === k ? "border-gold" : "border-line"}`}>
                 <p className="font-medium">{ENGINE_LABEL[k]}{activeEngine === k ? <span className="ml-2 text-[11px] px-1.5 py-0.5 rounded bg-gold/20 text-gold">active</span> : null}</p>

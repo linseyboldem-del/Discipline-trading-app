@@ -14,6 +14,7 @@ import Journal from "./pages/Journal";
 import Coach from "./pages/Coach";
 import Settings from "./pages/Settings";
 import Terminal from "./pages/Terminal";
+import Replay from "./pages/Replay";
 import Today from "./pages/Today";
 import News from "./pages/News";
 import Notebook from "./pages/Notebook";
@@ -52,6 +53,7 @@ export default function App() {
           <Route path="/coach" element={<Coach />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/terminal" element={<Terminal />} />
+          <Route path="/replay" element={<Replay />} />
           <Route path="/today" element={<Today />} />
           <Route path="/news" element={<News />} />
           <Route path="/notebook" element={<Notebook />} />
