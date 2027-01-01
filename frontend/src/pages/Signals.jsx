@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { useNavigate } from "react-router-dom";
 import { Radar, RefreshCw, ArrowUpCircle, ArrowDownCircle, ChevronDown, CandlestickChart } from "lucide-react";
 
-const MODEL_LABEL = { sweep_mss_poi: "Sweep → MSS → zone", unicorn: "ICT Unicorn (breaker + FVG)", silver_bullet: "ICT Silver Bullet (FVG in a time window)", classic_unicorn: "Classic · FVG + OB overlap", classic_sweep_mss_poi: "Classic · Sweep → MSS → zone", classic_pullback: "Classic · Trend pullback", ob_fvg: "Order block + FVG", breaker: "Breaker block", other: "Single factor" };
+const MODEL_LABEL = { sweep_mss_poi: "Sweep → MSS → zone", unicorn: "ICT Unicorn (breaker + FVG)", silver_bullet: "ICT Silver Bullet (FVG in a time window)", asian_sweep: "Asian-range sweep at the London open", trend_ob: "Trend order block retest", classic_unicorn: "Classic · FVG + OB overlap", classic_sweep_mss_poi: "Classic · Sweep → MSS → zone", classic_pullback: "Classic · Trend pullback", ob_fvg: "Order block + FVG", breaker: "Breaker block", other: "Single factor" };
 const SESSION_LABEL = { asian: "Asian", london: "London KZ", ny_am: "NY AM KZ", ny_pm: "NY PM KZ", other: "Off-hours" };
 // 7 significant digits removes float noise from older stored signals (48717.283950000005 -> 48717.28)
 const num = (v) => (v == null || v === "" || isNaN(v) ? "—" : String(Number(Number(v).toPrecision(7))));
@@ -119,10 +119,10 @@ export default function Signals() {
             <button onClick={async () => { try { await saveEngine(shown); setEngMsg(`${ENGINE_LABEL[shown]} is now the active engine: its signals send alerts, get the AI opinion and show on the Terminal chart.`); } catch (e) { setEngMsg(e.message); } }} className="px-3 py-1.5 rounded-lg text-sm border border-gold text-gold">Make {ENGINE_LABEL[shown]} the active engine</button>
           )}
         </div>
-        <p className="text-xs text-muted">Both engines scan every pair on every scan and keep their own signals, so you can judge them on real results. <b>Primary</b> is the redesigned engine (true ICT unicorn zones, honest limit / market entries). <b>Silver Bullet</b> takes fair-value-gap entries inside three one-hour New York windows (03-04, 10-11, 14-15). <b>Classic</b> is the previous logic frozen as a yardstick. The <b>active</b> engine decides which signals send alerts, get the AI second opinion and appear on the Terminal chart.</p>
+        <p className="text-xs text-muted">All engines scan every pair on every scan and keep their own signals, so you can judge them on real results. <b>Primary</b> is the redesigned engine (true ICT unicorn zones, honest limit / market entries). <b>Silver Bullet</b> takes fair-value-gap entries inside three one-hour New York windows (03-04, 10-11, 14-15). <b>Asian sweep</b> waits for the London open to raid the high or low of the Asian range, close back inside and reverse. <b>Trend OB</b> trades with the Daily/H4 trend: break of structure, then a limit order in the untested order block. <b>Classic</b> is the previous logic frozen as a yardstick. The <b>active</b> engine decides which signals send alerts, get the AI second opinion and appear on the Terminal chart.</p>
         {engMsg && <p className="text-xs text-good">{engMsg}</p>}
         {stats?.byEngine && (
-          <div className="grid md:grid-cols-3 gap-3">
+          <div className="grid md:grid-cols-3 xl:grid-cols-5 gap-3">
             {ENGINES.map((k) => { const b = stats.byEngine[k]; return (
               <div key={k} className={`rounded-lg border p-3 text-sm ${shown === k ? "border-gold" : "border-line"}`}>
                 <p className="font-medium">{ENGINE_LABEL[k]}{activeEngine === k ? <span className="ml-2 text-[11px] px-1.5 py-0.5 rounded bg-gold/20 text-gold">active</span> : null}</p>

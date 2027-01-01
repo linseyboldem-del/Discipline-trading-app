@@ -18,7 +18,7 @@ function evaluatePlan({ direction, plan, mssTime, candles, maxFillBars = 32, max
       if (hitSL(c) && !hitUp(c, E)) { return { state: "invalidated", reason: "stop level traded before the entry filled", closedAt: tms(c.time), resultR: 0 }; }
       if (dir === 1 ? c.low <= E - fb : c.high >= E + fb) { state = "filled"; fillAt = tms(c.time); i0 = k; if (hitSL(c)) return { state: "sl", filledAt: fillAt, closedAt: fillAt, stage: 0, resultR: -1 }; continue; }
       // price reached the first target without ever coming back to the entry: the move is gone, chasing it would be a different trade
-      if (hitUp(c, tp[0])) return { state: "missed", reason: "price ran to TP1 without retracing to the entry", closedAt: tms(c.time), resultR: 0 };
+      if (hitUp(c, plan.missPrice != null ? Number(plan.missPrice) : tp[0])) return { state: "missed", reason: plan.missPrice != null ? "price ran away from the order block without retesting it" : "price ran to TP1 without retracing to the entry", closedAt: tms(c.time), resultR: 0 };
       if (bars >= maxFillBars) return { state: "expired", reason: "entry never filled in time", closedAt: tms(c.time), resultR: 0 };
       continue;
     }

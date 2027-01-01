@@ -2,6 +2,7 @@ const express = require("express");
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 const { runScanForUser } = require("../lib/scannerService");
 const { runBacktest } = require("../lib/backtest");
+const { engineOfModel, ENGINES } = require("../lib/detection");
 
 const router = express.Router();
 
@@ -53,10 +54,10 @@ router.get("/stats", async (req, res) => {
   const fin = (m) => Object.fromEntries(Object.entries(m).map(([k, b]) => [k, { closed: b.closed, winRate: Number(((b.wins / b.closed) * 100).toFixed(0)), avgR: Number((b.totalR / b.closed).toFixed(2)), totalR: Number(b.totalR.toFixed(2)) }]));
   by.bySession = fin(bySession); by.byPair = fin(byPair);
   for (const b of Object.values(by).filter((x) => x && x.signals != null)) { b.totalR = Number(b.totalR.toFixed(2)); b.avgR = b.closed ? Number((b.totalR / b.closed).toFixed(2)) : null; b.winRate = b.wins + b.losses ? Number(((b.wins / (b.wins + b.losses)) * 100).toFixed(0)) : null; }
-  // how each engine's signals actually ended, so the two engines can be compared on real results
+  // how each engine's signals actually ended, so the engines can be compared on real results
   const eng = {};
   for (const s of data) {
-    const k = typeof s.model === "string" && s.model.startsWith("classic_") ? "classic" : s.model === "silver_bullet" ? "silverbullet" : "primary", lc = s.reasoning?.lifecycle, b = (eng[k] ||= { signals: 0, closed: 0, wins: 0, losses: 0, totalR: 0, active: 0, pending: 0, missed: 0, expired: 0 });
+    const k = engineOfModel(s.model), lc = s.reasoning?.lifecycle, b = (eng[k] ||= { signals: 0, closed: 0, wins: 0, losses: 0, totalR: 0, active: 0, pending: 0, missed: 0, expired: 0 });
     b.signals++; if (lc?.state === "active" || lc?.state === "filled") b.active++; else if (lc?.state === "pending") b.pending++; else if (lc?.state === "missed") b.missed++; else if (lc?.state === "expired" || lc?.state === "invalidated") b.expired++;
     if (lc && lc.resultR != null && !["pending", "active", "filled", "expired", "invalidated", "missed"].includes(lc.state)) { b.closed++; b.totalR += lc.resultR; if (lc.resultR > 0.05) b.wins++; else if (lc.resultR < -0.05) b.losses++; }
   }
@@ -74,7 +75,7 @@ router.post("/backtest", async (req, res) => {
     const minGrade = ["A", "B", "C"].includes(req.body?.minGrade) ? req.body.minGrade : "C";
     const entryFrac = [0, 0.25, 0.5].includes(Number(req.body?.entryFrac)) ? Number(req.body.entryFrac) : 0.5;
     const profile = ["strict", "balanced", "wide"].includes(req.body?.profile) ? req.body.profile : "strict";
-    const engine = ["classic", "silverbullet"].includes(req.body?.engine) ? req.body.engine : "primary";
+    const engine = ENGINES.includes(req.body?.engine) ? req.body.engine : "primary";
     const costAtr = Math.min(Math.max(Number(req.body?.costAtr), 0), 0.5); res.json(await runBacktest(pair, { step, minGrade, entryFrac, profile, engine, costAtr: Number.isFinite(costAtr) && req.body?.costAtr != null ? costAtr : 0.06 }));
   } catch (err) { res.status(400).json({ error: err.message }); }
 });

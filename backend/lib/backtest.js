@@ -47,8 +47,10 @@ async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C",
   if (d1.length < 15 && h4.length < 40) throw new Error(`Not enough D1/H4 history for ${pair}.`);
   const rank = { A: 3, B: 2, C: 1 }, tfSec = TF_SEC.M15, seen = new Map();
   let di = 0, hi = 0;
-  const t0 = Date.now();
+  const t0 = Date.now(); let lastI = 500, truncated = false;
   for (let i = 500; i < m15.length - 2; i += step) {
+    if (Date.now() - t0 > 40000) { truncated = true; break; } // keep the request under the host's time limit (and say so in the result)
+    lastI = i;
     const now = tms(m15[i].time);
     while (di < d1.length && tms(d1[di].time) <= now) di++;
     while (hi < h4.length && tms(h4[hi].time) <= now) hi++;
@@ -57,8 +59,8 @@ async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C",
     if (res.skipped || (rank[res.grade] || 0) < (rank[minGrade] || 1)) continue;
     const key = String(res.candleTime); if (seen.has(key)) continue; // frozen at first detection, like the live scanner
     seen.set(key, { res, idx: i });
-    if (Date.now() - t0 > 40000) break; // keep the request under the host's time limit
   }
+  const coverage = Number(Math.min(1, (lastI - 500) / Math.max(1, m15.length - 3 - 500)).toFixed(2)); // share of the history that was replayed
   const trades = [];
   for (const { res, idx } of seen.values()) {
     const detectedAt = tms(m15[idx].time);
@@ -80,7 +82,7 @@ async function runBacktest(pair, { step = 4, maxCandles = 15000, minGrade = "C",
     : ci && ci[1] < 0 ? { level: "negative", text: "Negative after costs. On this pair the current rules lose money. Do not trade it until it improves." }
     : { level: "unproven", text: "No proven edge yet: the result is within the range that luck alone can produce." };
   return {
-    pair, candles: m15.length, from: m15[0].time, to: m15[m15.length - 1].time, step, ms: Date.now() - t0, costAtr, entryFrac, profile, engine,
+    pair, candles: m15.length, from: m15[0].time, to: m15[m15.length - 1].time, step, ms: Date.now() - t0, coverage, truncated, costAtr, entryFrac, profile, engine,
     overall: stats, gross: { totalR: gross.totalR, avgR: gross.avgR, winRate: gross.winRate, profitFactor: gross.profitFactor }, baseline, verdict,
     byGrade: group(closedTrades, (t) => t.grade), bySession: group(closedTrades, (t) => t.session), byDirection: group(closedTrades, (t) => t.direction),
     rs: net.filter((t) => t.filled && t.closed).map((t) => t.resultR), // every closed trade's R, so pairs can be pooled

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import PairPicker from "../components/PairPicker";
 import PairsAudit from "../components/PairsAudit";
+import EnginesAudit, { ENGINE_LIST } from "../components/EnginesAudit";
 import { FlaskConical, Play } from "lucide-react";
 
 const f = (v, d = 2) => (v == null ? "—" : Number(v).toFixed(d));
@@ -53,7 +54,7 @@ export default function Backtest() {
   async function compareEngines() {
     if (!pair) return;
     setBusy(true); setErr(""); setR(null); setCmp(null);
-    const list = [["primary", "Primary (redesigned: true unicorn, market/limit entries)"], ["silverbullet", "Silver Bullet (FVG in the 03-04 / 10-11 / 14-15 NY windows)"], ["classic", "Classic (previous engine)"]];
+    const list = ENGINE_LIST;
     setEngCmp(list.map(([id, label]) => ({ id, label, r: null })));
     for (const [id] of list) {
       try { const r = await api.backtest(pair, step, minGrade, costAtr, entryFrac, profile, id); setEngCmp((c) => c.map((x) => (x.id === id ? { ...x, r } : x))); }
@@ -92,10 +93,10 @@ export default function Backtest() {
         <div><p className="text-xs text-muted mb-1">Signal profile</p>
           <select className="input" value={profile} onChange={(e) => setProfile(e.target.value)}><option value="strict">Strict (today)</option><option value="balanced">Balanced</option><option value="wide">Wide</option></select></div>
         <div><p className="text-xs text-muted mb-1">Signal engine</p>
-          <select className="input" value={engine} onChange={(e) => setEngine(e.target.value)}><option value="primary">Primary (default)</option><option value="silverbullet">Silver Bullet (time-boxed FVG)</option><option value="classic">Classic (previous engine)</option></select></div>
+          <select className="input" value={engine} onChange={(e) => setEngine(e.target.value)}><option value="primary">Primary (default)</option><option value="silverbullet">Silver Bullet (time-boxed FVG)</option><option value="asian">Asian-range sweep (London open)</option><option value="trendob">Trend order block retest</option><option value="classic">Classic (previous engine)</option></select></div>
         <button onClick={run} disabled={busy || !pair} className="btn-primary flex items-center gap-2"><Play size={15} /> {busy ? "Replaying history…" : "Run backtest"}</button>
         <button onClick={compare} disabled={busy || !pair} className="btn-secondary" title="Runs the same history three times, once per entry placement">Compare entry placements</button>
-        <button onClick={compareEngines} disabled={busy || !pair} className="btn-secondary" title="Runs the same history through all three engines">Compare engines</button>
+        <button onClick={compareEngines} disabled={busy || !pair} className="btn-secondary" title="Runs this pair through all five engines">Compare engines (this pair)</button>
       </div>
       {engCmp && (
         <div className="card text-sm">
@@ -135,6 +136,8 @@ export default function Backtest() {
           <p className="text-xs text-muted mt-2">Closer to the edge fills more often but risks more per trade for the same targets. Pick the placement with the best <b>Total R</b> whose range stays above zero, not just the highest fill rate. Small samples (under 30 trades) are a hint, not proof.</p>
         </div>
       )}
+
+      <EnginesAudit pairs={pairs} step={step} minGrade={minGrade} costAtr={costAtr} entryFrac={entryFrac} profile={profile} />
 
       <PairsAudit pairs={pairs} step={step} minGrade={minGrade} costAtr={costAtr} entryFrac={entryFrac} />
 
