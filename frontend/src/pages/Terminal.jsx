@@ -259,6 +259,7 @@ export default function Terminal() {
     <div className="tm-root">
       <header className="tm-top">
         <Link to="/" className="tm-back"><ArrowLeft size={14} /> App</Link>
+        <Link to="/replay" className="tm-back" title="Replay past candles bar by bar and practise trades">⏪ Bar replay</Link>
         <button className="tm-instbtn" onClick={() => { setPickerOpen(true); loadCatalog(); }} title="Search all instruments (forex, indices, metals, crypto, stocks)">
           {pair} <ChevronDown size={14} />
         </button>
