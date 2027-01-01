@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { createChart, CrosshairMode, LineStyle } from "lightweight-charts";
-import { ArrowLeft, Play, Pause, StepForward, StepBack, RotateCcw, Shuffle, EyeOff, Eye, Download } from "lucide-react";
+import { ArrowLeft, Play, Pause, StepForward, StepBack, RotateCcw, Shuffle, EyeOff, Eye, Download, ChevronDown, ChevronUp } from "lucide-react";
 import { terminalApi } from "../lib/terminalApi";
 import { useCatalog } from "../lib/useCatalog";
 import { lotsForRisk, riskPerLot, pnlFor, fmtPrice, fmtMoney, fmtSigned, snapToTick } from "../lib/tradeMath";
@@ -156,6 +156,8 @@ export default function Replay() {
   const [hideDates, setHideDates] = useState(false);
   const [toast, setToast] = useState(null);
   const [tab, setTab] = useState("trades");
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("rp_collapsed") === "1");
+  const toggleBottom = (v) => setCollapsed((c) => { const n = typeof v === "boolean" ? v : !c; try { localStorage.setItem("rp_collapsed", n ? "1" : "0"); } catch {} return n; });
   const [jump, setJump] = useState("");
   // order ticket
   const [side, setSide] = useState("long");
@@ -365,10 +367,10 @@ export default function Replay() {
             <ReplayChart pair={pair} tf={tf} visible={visible} resetKey={resetKey} lines={lines} markers={markers} spec={spec} hideDates={hideDates} onDragMove={onDragMove} onDragEnd={onDragEnd} tools />
             {toast && <div className={`rp-toast ${toast.kind}`}>{toast.text}</div>}
           </div>
-          <div className="rp-bottom">
-            <div className="tm-tabs">{[["trades", `Trades (${st.trades})`], ["open", `Open (${sim.positions.length + sim.orders.length})`]].map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}
-              <span style={{ marginLeft: "auto" }} /><button className="rp-btn" onClick={csv} disabled={!sim.closed.length}><Download size={13} /> CSV</button></div>
-            <div className="rp-scroll">
+          <div className={`rp-bottom${collapsed ? " collapsed" : ""}`}>
+            <div className="tm-tabs">{[["trades", `Trades (${st.trades})`], ["open", `Open (${sim.positions.length + sim.orders.length})`]].map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => { if (tab === k && !collapsed) toggleBottom(true); else { setTab(k); toggleBottom(false); } }}>{l}</button>)}
+              <span style={{ marginLeft: "auto" }} /><button className="rp-btn" onClick={csv} disabled={!sim.closed.length}><Download size={13} /> CSV</button><button className="rp-btn" title={collapsed ? "Show trades panel" : "Hide trades panel"} onClick={() => toggleBottom()}>{collapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</button></div>
+            {!collapsed && <div className="rp-scroll">
               {tab === "open" && (sim.positions.length + sim.orders.length === 0 ? <p className="tm-muted tm-pad">No open trades. Press BUY or SELL in the ticket, drag the dashed stop and target, then Place.</p> : (
                 <table className="rp-tbl"><thead><tr><th>Side</th><th>Lots</th><th>Entry</th><th>SL</th><th>TP</th><th>Floating</th><th>R</th><th /></tr></thead><tbody>
                   {sim.positions.map((p) => { const f = pnlFor(p.side, p.entry, RE.exitPx(sim, p.side, bar), p.lots, spec) + p.realized; const r = p.risk0 > 0 ? f / p.risk0 : 0; return (
@@ -380,7 +382,7 @@ export default function Replay() {
                 <table className="rp-tbl"><thead><tr><th>#</th><th>Side</th><th>Lots</th><th>Entry</th><th>Exit</th><th>Result</th><th>R</th><th>Why</th><th>Bars</th></tr></thead><tbody>
                   {[...sim.closed].reverse().slice(0, 100).map((t) => <tr key={t.id}><td>{t.id}</td><td className={t.side === "long" ? "up" : "down"}>{t.side === "long" ? "BUY" : "SELL"}</td><td>{t.lots}</td><td>{fmtPrice(t.entry, spec)}</td><td>{fmtPrice(t.exit, spec)}</td><td className={t.pnl >= 0 ? "up" : "down"}>{fmtSigned(t.pnl)}</td><td className={t.r >= 0 ? "up" : "down"}>{t.r >= 0 ? "+" : ""}{t.r.toFixed(2)}</td><td>{t.reason}</td><td>{t.bars ?? "—"}</td></tr>)}
                 </tbody></table>))}
-            </div>
+            </div>}
           </div>
         </div>
 

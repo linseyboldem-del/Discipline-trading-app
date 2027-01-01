@@ -17,7 +17,10 @@ function merge(oldEvents, fresh) {
   for (const e of oldEvents || []) m.set(keyOf(e), e);
   for (const e of fresh) { const o = m.get(keyOf(e)); m.set(keyOf(e), { ...o, ...e, actual: e.actual || o?.actual || null }); } // newer data wins, but a published actual is never lost
   const cut = Date.now() - KEEP_MS;
-  return [...m.values()].filter((e) => e.time >= cut).sort((a, b) => a.time - b.time);
+  const all = [...m.values()].filter((e) => e.time >= cut);
+  const day = (t) => Math.floor(t / 86400000);
+  const ffDays = new Set(all.filter((e) => e.src !== "fc").map((e) => day(e.time)));
+  return all.filter((e) => e.src !== "fc" || !ffDays.has(day(e.time))).sort((a, b) => a.time - b.time); // Forex Factory wins on any day it covers; the second source only fills the days it lacks
 }
 const TTL_MS = 60 * 60 * 1000;          // refresh hourly when healthy
 const RETRY_MS = 15 * 60 * 1000;        // wait 15 min after a failure (30 after a 429)
@@ -57,6 +60,39 @@ async function fetchOne(url) {
   } finally { clearTimeout(t); }
 }
 
+
+// Second source (optional, free key): financecalendar.com covers up to 92 days ahead, so the month view fills in
+// instead of waiting for Forex Factory to publish each week. Set FINANCECALENDAR_KEY on Render. It is fetched at most
+// once every 12 hours so the free allowance (10 requests a day) is never used up.
+const CC_TO_CUR = { US: "USD", EU: "EUR", DE: "EUR", FR: "EUR", IT: "EUR", ES: "EUR", GB: "GBP", UK: "GBP", JP: "JPY", CA: "CAD", AU: "AUD", NZ: "NZD", CH: "CHF", CN: "CNY" };
+let lastFc = 0;
+function normalizeFc(json) {
+  const out = [];
+  for (const e of Array.isArray(json?.events) ? json.events : []) {
+    const time = new Date(e.release_at_utc || e.date).getTime();
+    const currency = CC_TO_CUR[String(e.country || "").toUpperCase()];
+    const impact = String(e.impact || "").toLowerCase();
+    if (!isFinite(time) || !currency || !["high", "medium", "low"].includes(impact)) continue;
+    out.push({ title: String(e.title || e.name || ""), currency, impact, time, forecast: e.consensus || null, previous: e.prior || null, actual: e.actual || null, src: "fc" });
+  }
+  return out;
+}
+async function fetchFc() {
+  const key = process.env.FINANCECALENDAR_KEY;
+  if (!key || Date.now() - lastFc < 12 * 3600 * 1000) return [];
+  lastFc = Date.now();
+  const ymd = (d) => d.toISOString().slice(0, 10);
+  const from = new Date(Date.now() - 86400000), to = new Date(Date.now() + 40 * 86400000);
+  const url = `https://www.financecalendar.com/wp-json/fc/v1/calendar?from=${ymd(from)}&to=${ymd(to)}&impact=high,medium&limit=500`;
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, headers: { "X-API-Key": key, accept: "application/json" } });
+    if (!r.ok) throw new Error(`financecalendar answered ${r.status}`);
+    return normalizeFc(await r.json());
+  } catch (e) { console.error("[news] second source:", e.message); return []; }
+  finally { clearTimeout(t); }
+}
+
 async function ensure(force = false) {
   if (!loadedDb) await loadSaved();
   if (!force && Date.now() - cache.at < TTL_MS) return cache;
@@ -71,6 +107,7 @@ async function ensure(force = false) {
         catch (e) { lastErr = e; if (e.status === 429) limited = true; }
       }
     }
+    got = got.concat(await fetchFc());
     if (got.length) { const events = merge(cache.events, got); cache = { at: Date.now(), events, error: null }; save(events); return cache; }
     // keep the old events (still useful), and back off before trying again
     const wait = limited ? RETRY_MS * 2 : RETRY_MS;
@@ -118,4 +155,4 @@ async function ingest(raw) {
   return fresh.length;
 }
 
-module.exports = { ingest, retryInSec: () => Math.max(0, Math.ceil((60000 - (Date.now() - lastTry)) / 1000)), ensure, blocking, nextHigh, currenciesFor, state: () => cache, _setForTest: (events) => { cache = { at: Date.now(), events, error: null }; } };
+module.exports = { _normalizeFc: normalizeFc, ingest, retryInSec: () => Math.max(0, Math.ceil((60000 - (Date.now() - lastTry)) / 1000)), ensure, blocking, nextHigh, currenciesFor, state: () => cache, _setForTest: (events) => { cache = { at: Date.now(), events, error: null }; } };

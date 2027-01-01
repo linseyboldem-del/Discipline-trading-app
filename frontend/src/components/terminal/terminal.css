@@ -176,6 +176,7 @@
 .rp-toast{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:6;padding:7px 14px;border-radius:8px;font-weight:600;background:#101a33;border:1px solid #26365a;color:#e6e9f0;pointer-events:none}
 .rp-toast.good{background:#0d3a30;border-color:#1b6a52;color:#5fd38d}.rp-toast.bad{background:#3a1717;border-color:#6b2a2a;color:#ff8a80}
 .rp-bottom{height:210px;flex-shrink:0;border-top:1px solid #1c2845;background:#0c1428;display:flex;flex-direction:column;min-height:0}
+.rp-bottom.collapsed{height:auto}
 .rp-bottom .tm-tabs{align-items:center}.rp-scroll{overflow:auto;flex:1}
 .rp-tbl{width:100%;border-collapse:collapse;font-size:12px}.rp-tbl th{position:sticky;top:0;background:#0c1428;text-align:left;color:#7d8596;font-weight:500;padding:5px 10px;border-bottom:1px solid #1c2845}
 .rp-tbl td{padding:4px 10px;border-bottom:1px solid #141e38;white-space:nowrap}.rp-tbl .up{color:#3fb37a}.rp-tbl .down{color:#ef5350}

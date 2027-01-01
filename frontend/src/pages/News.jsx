@@ -50,6 +50,7 @@ export default function News() {
       </div>
 
       {note && <div className="card text-sm">{note}</div>}
+      {data?.fetchedAt > 0 && <p className="text-xs text-muted">Calendar last checked {new Date(data.fetchedAt).toLocaleString()} · refreshes itself every hour on the server · {(data.events || []).length} events saved.</p>}
       {(err || data?.error) && <div className="card border-warn text-sm text-warn">The calendar feed could not be reached ({err || data.error}). News blocking is paused until it loads again. Check the news yourself before trading.</div>}
       {next && <div className="card text-sm"><span className="text-muted">Next high-impact event: </span><b>{next.currency} {next.title}</b> <span className="text-bad">{fmtCountdown(next.time - now)}</span></div>}
 

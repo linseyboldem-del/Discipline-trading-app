@@ -1,6 +1,7 @@
 const { supabaseAdmin } = require("../db/supabaseAdmin");
 const { runScanForUser } = require("./scannerService");
 const Relay = require("./relay");
+const News = require("./news");
 
 let timer = null, running = false, defaultMinutes = 15, lastPrune = 0;
 
@@ -22,6 +23,7 @@ async function tick() {
   running = true;
   try {
     Relay.cancelStaleOrders(supabaseAdmin).catch((e) => console.error("[relay] stale orders:", e.message));
+    News.ensure().catch((e) => console.error("[news]", e.message)); // keeps the calendar fresh without anyone opening the page (hourly, guarded by its own cache)
     pruneCandles().catch((e) => console.error("[retention]", e.message));
     const { data: configs, error } = await supabaseAdmin.from("scanner_config").select("user_id, scan_interval_minutes");
     if (error) { console.error("[scheduler] Failed to load scanner configs:", error.message); return; }
